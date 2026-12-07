@@ -1392,6 +1392,257 @@ const LrScheduleLabWidget = memo(function LrScheduleLabWidget() {
   );
 });
 
+const MoeRouterWidget = memo(function MoeRouterWidget() {
+  const [nExperts, setNExperts] = useState(8);
+  const [topK, setTopK] = useState(2);
+  const [auxOn, setAuxOn] = useState(true);
+
+  const safeK = Math.min(topK, nExperts);
+  // Based on our 114M small preset (38.6M emb, 18.9M attn, 56.6M dense MLP)
+  const baseNonMlpM = 38.63 + 18.88;
+  const activeMlpM = 56.62; // matched active FLOPs: each expert has d_ff / top_k
+  const totalMlpM = activeMlpM * (nExperts / safeK);
+  const activeTotalM = baseNonMlpM + activeMlpM;
+  const totalParamsM = baseNonMlpM + totalMlpM;
+
+  // Simulated expert traffic fractions f_i (balanced vs collapsed routing)
+  const { loads, auxLoss } = useMemo(() => {
+    const raw = Array.from({ length: nExperts }, (_, i) => {
+      if (auxOn) {
+        return 1.0 + 0.12 * Math.sin(i * 1.9 + 0.4);
+      }
+      // Without load balancing, 1-2 experts capture most traffic while others starve
+      return i === 1 ? 6.5 : i === 4 ? 2.4 : 0.12;
+    });
+    const sum = raw.reduce((a, b) => a + b, 0);
+    const f = raw.map((v) => v / sum);
+    const aux = nExperts * f.reduce((acc, fi) => acc + fi * fi, 0);
+    return { loads: f, auxLoss: aux };
+  }, [nExperts, auxOn]);
+
+  const uniform = 1 / nExperts;
+  const maxLoad = Math.max(...loads);
+  const collapsed = !auxOn;
+
+  return (
+    <WidgetShell
+      title="Sparse MoE capacity & expert load balancing"
+      subtitle="See how MoE grows total parameters at constant active FLOPs, and toggle auxiliary loss to watch expert collapse."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Total experts (n_experts)"
+          value={nExperts}
+          display={`${nExperts} experts`}
+          min={4}
+          max={16}
+          step={4}
+          onChange={setNExperts}
+        />
+        <ControlSlider
+          label="Active experts / token (top_k)"
+          value={safeK}
+          display={`top-${safeK} (${Math.round((safeK / nExperts) * 100)}% active)`}
+          min={1}
+          max={4}
+          step={1}
+          onChange={setTopK}
+        />
+      </div>
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <span className="font-mono text-muted-foreground tabular-nums">
+          Total <strong className="text-foreground">{totalParamsM.toFixed(0)}M</strong> · Active{" "}
+          <strong className="text-good">{activeTotalM.toFixed(0)}M</strong> (
+          {(totalParamsM / activeTotalM).toFixed(1)}× capacity at same FLOPs/token)
+        </span>
+        <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+          <span>Load-balance aux loss</span>
+          <Switch checked={auxOn} onCheckedChange={setAuxOn} />
+        </label>
+      </div>
+
+      <svg
+        viewBox="0 0 640 210"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        <text x={24} y={20} fill="var(--foreground)" fontSize={11}>
+          Token share routed to each expert (dashed = ideal uniform {(uniform * 100).toFixed(1)}%)
+        </text>
+        <line x1={24} y1={176} x2={616} y2={176} stroke="var(--border)" />
+        <line
+          x1={24}
+          y1={176 - Math.min(1, uniform / 0.7) * 132}
+          x2={616}
+          y2={176 - Math.min(1, uniform / 0.7) * 132}
+          stroke="var(--border)"
+          strokeDasharray="4 3"
+        />
+        {loads.map((f, i) => {
+          const slotW = 584 / nExperts;
+          const barW = Math.max(12, Math.min(34, slotW - 10));
+          const x = 28 + i * slotW + (slotW - barW) / 2;
+          const h = Math.max(3, Math.min(1, f / 0.7) * 132);
+          const hot = f > uniform * 2.2;
+          const dead = f < uniform * 0.3;
+          return (
+            <g key={i}>
+              <rect
+                x={x}
+                y={176 - h}
+                width={barW}
+                height={h}
+                rx={3}
+                fill={hot ? "var(--destructive)" : dead ? "var(--muted-foreground)" : "var(--good)"}
+                opacity={dead ? 0.35 : 0.9}
+              />
+              <text
+                x={x + barW / 2}
+                y={193}
+                fill="var(--muted-foreground)"
+                fontSize={9}
+                textAnchor="middle"
+              >
+                E{i}
+              </text>
+              {nExperts <= 8 && (
+                <text
+                  x={x + barW / 2}
+                  y={170 - h}
+                  fill="var(--foreground)"
+                  fontSize={9}
+                  textAnchor="middle"
+                >
+                  {(f * 100).toFixed(0)}%
+                </text>
+              )}
+            </g>
+          );
+        })}
+        <text
+          x={616}
+          y={20}
+          fill={collapsed ? "var(--destructive)" : "var(--good)"}
+          fontSize={10.5}
+          textAnchor="end"
+        >
+          {collapsed ? "EXPERT COLLAPSE" : "Balanced"}
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          aux_loss <strong className={collapsed ? "text-destructive" : "text-foreground"}>{auxLoss.toFixed(2)}</strong>{" "}
+          (ideal 1.00)
+        </span>
+        <span>
+          busiest expert <strong className={collapsed ? "text-destructive" : "text-foreground"}>{(maxLoad * 100).toFixed(1)}%</strong>
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const MlaCacheWidget = memo(function MlaCacheWidget() {
+  const [seqLen, setSeqLen] = useState(4096);
+  const [loraRank, setLoraRank] = useState(128);
+  const [batchSize, setBatchSize] = useState(16);
+
+  // Small preset: 12 layers, 12 Q heads, 4 GQA KV heads, head_dim=64, rope_head_dim=32, BF16 (2 bytes)
+  const layers = 12;
+  const nHeads = 12;
+  const nKvHeads = 4;
+  const headDim = 64;
+  const ropeDim = 32;
+
+  const toMb = (floatsPerTokPerLayer: number) =>
+    (layers * batchSize * seqLen * floatsPerTokPerLayer * 2) / 1e6;
+
+  const mhaMb = toMb(2 * nHeads * headDim); // 1536 floats/tok/layer
+  const gqaMb = toMb(2 * nKvHeads * headDim); // 512 floats/tok/layer
+  const mlaMb = toMb(loraRank + ropeDim); // e.g. 128 + 32 = 160 floats/tok/layer
+
+  const fmtMem = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(0)} MB`);
+
+  const rows = [
+    { label: "MHA (12 KV)", mb: mhaMb, color: "var(--warn)" },
+    { label: "GQA (4 KV)", mb: gqaMb, color: "var(--c1)" },
+    { label: `MLA (r=${loraRank}+${ropeDim})`, mb: mlaMb, color: "var(--good)" },
+  ];
+
+  return (
+    <WidgetShell
+      title="MLA vs GQA vs MHA KV-cache footprint"
+      subtitle="Slide context length and latent rank to compare BF16 cache size (12 layers, 12 Q heads, head_dim=64)."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="Context length (seq_len)"
+          value={seqLen}
+          display={`${seqLen.toLocaleString()} tok`}
+          min={1024}
+          max={32768}
+          step={1024}
+          onChange={setSeqLen}
+        />
+        <ControlSlider
+          label="MLA latent rank (kv_lora_rank)"
+          value={loraRank}
+          display={`${loraRank} (+${ropeDim} RoPE)`}
+          min={32}
+          max={256}
+          step={32}
+          onChange={setLoraRank}
+        />
+        <ControlSlider
+          label="Concurrent requests (batch)"
+          value={batchSize}
+          display={`B = ${batchSize}`}
+          min={1}
+          max={32}
+          step={1}
+          onChange={setBatchSize}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 640 165"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {rows.map((row, i) => {
+          const y = 26 + i * 44;
+          const barMax = 355;
+          const barW = Math.max(4, (row.mb / mhaMb) * barMax);
+          return (
+            <g key={row.label}>
+              <text x={20} y={y + 16} fill="var(--foreground)" fontSize={11}>
+                {row.label}
+              </text>
+              <rect x={165} y={y + 2} width={barMax} height={20} rx={4} fill="var(--secondary)" />
+              <rect x={165} y={y + 2} width={barW} height={20} rx={4} fill={row.color} opacity={0.9} />
+              <text x={618} y={y + 16} fill="var(--foreground)" fontSize={11} textAnchor="end">
+                {fmtMem(row.mb)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          MLA vs GQA <strong className="text-good">{(gqaMb / mlaMb).toFixed(1)}× smaller</strong>
+        </span>
+        <span>
+          MLA vs MHA <strong className="text-good">{(mhaMb / mlaMb).toFixed(1)}× smaller</strong>
+        </span>
+        <span>
+          cached width <strong className="text-foreground">{loraRank + ropeDim}</strong> floats/tok/layer
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -1402,6 +1653,8 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "kv-sampling": KvSamplingWidget,
   "training-step-lab": TrainingStepLabWidget,
   "lr-schedule-lab": LrScheduleLabWidget,
+  "moe-router": MoeRouterWidget,
+  "mla-cache": MlaCacheWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

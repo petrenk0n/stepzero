@@ -159,6 +159,12 @@ def main() -> None:
     p.add_argument("--n-kv-heads", type=int, default=None)
     p.add_argument("--d-ff", type=int, default=None)
     p.add_argument("--qk-norm", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--n-experts", type=int, default=1)
+    p.add_argument("--top-k", type=int, default=2)
+    p.add_argument("--d-ff-expert", type=int, default=None)
+    p.add_argument("--aux-loss-coef", type=float, default=0.01)
+    p.add_argument("--attn-type", type=str, default="gqa", choices=["gqa", "mla"])
+    p.add_argument("--kv-lora-rank", type=int, default=128)
     p.add_argument("--optim", type=str, default="adamw", choices=["adamw", "muon"])
     p.add_argument("--lr", type=float, default=6e-4)
     p.add_argument("--muon-lr", type=float, default=0.02)
@@ -192,15 +198,27 @@ def main() -> None:
         n_kv_heads=args.n_kv_heads,
         d_ff=args.d_ff,
         qk_norm=args.qk_norm,
+        n_experts=args.n_experts,
+        top_k=args.top_k,
+        d_ff_expert=args.d_ff_expert,
+        aux_loss_coef=args.aux_loss_coef,
+        attn_type=args.attn_type,
+        kv_lora_rank=args.kv_lora_rank,
     )
     raw_model = Transformer(cfg).to(device)
     n_params = raw_model.num_params()
+    n_active_params = raw_model.active_params()
     flops_per_tok = raw_model.flops_per_token(args.seq_len)
     batch_tokens = args.batch_size * args.grad_accum * args.seq_len
-    use_compile = bool(args.compile and device.type == "cuda")
+    use_compile = bool(args.compile and device.type == "cuda" and cfg.n_experts == 1)
 
     run_config = {
-        "model": {**asdict(cfg), "params_m": round(n_params / 1e6, 2), "preset": args.preset},
+        "model": {
+            **asdict(cfg),
+            "params_m": round(n_params / 1e6, 2),
+            "active_params_m": round(n_active_params / 1e6, 2),
+            "preset": args.preset,
+        },
         "optim": {
             "name": args.optim,
             "lr": args.lr,
@@ -219,7 +237,11 @@ def main() -> None:
         },
     }
 
-    tags = ["milestone-1", args.preset, args.optim, args.dataset]
+    tags = ["milestone-2" if (cfg.n_experts > 1 or cfg.attn_type == "mla") else "milestone-1", args.preset, args.optim, args.dataset]
+    if cfg.n_experts > 1:
+        tags.append(f"moe-{cfg.n_experts}e-k{cfg.top_k}")
+    if cfg.attn_type == "mla":
+        tags.append("mla")
     if args.qk_norm:
         tags.append("qk-norm")
 
@@ -240,7 +262,11 @@ def main() -> None:
             if device.type == "cuda"
             else ("Apple Silicon (MPS)" if device.type == "mps" else "CPU")
         )
-        emit(f"device={gpu_name} | params={n_params / 1e6:.2f}M | batch_tokens={batch_tokens:,}")
+        emit(
+            f"device={gpu_name} | params={n_params / 1e6:.2f}M"
+            + (f" (active={n_active_params / 1e6:.2f}M)" if n_active_params != n_params else "")
+            + f" | attn={cfg.attn_type} | batch_tokens={batch_tokens:,}"
+        )
         emit(f"preparing token shard: dataset={args.dataset} target={args.shard_tokens:,} tok")
         train_bin, val_bin = prepare_token_shard(args.data_dir, args.dataset, args.shard_tokens)
         train_loader = MemmapLoader(train_bin, args.batch_size, args.seq_len)
@@ -315,6 +341,10 @@ def main() -> None:
                     "mfu": round(mfu, 2),
                     "vram_gb": round(vram_gb, 2),
                 }
+                if cfg.n_experts > 1 and raw_model.last_aux_loss is not None:
+                    metrics["aux_loss"] = round(float(raw_model.last_aux_loss.item()), 4)
+                if cfg.n_experts > 1 and raw_model.last_max_expert_load is not None:
+                    metrics["expert_max_load"] = round(float(raw_model.last_max_expert_load.item()), 4)
 
                 if step % args.eval_every == 0 or step == args.steps:
                     val_loss = eval_val_loss(raw_model, val_loader, device)

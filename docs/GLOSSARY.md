@@ -21,6 +21,12 @@ Plain-English definitions of every term and acronym we use in `StepZero`. Update
 - **SwiGLU** — Modern 3-matrix gated MLP (`down(silu(gate(x)) * up(x))`). Replaces the original Transformer's 2-matrix ReLU/GELU FFN and consistently yields better loss per FLOP.
 - **Tied Embeddings** — Sharing the exact same weight matrix between the input token embedding (`tok_emb`) and output projection (`lm_head`), saving tens of millions of parameters on small models.
 - **Residual Init Scaling (`1 / sqrt(2L)`)** — Scaling the output projection weights of each attention and MLP layer by `1 / sqrt(2 * n_layers)` at initialization so adding `2L` branches doesn't explode variance on step 1.
+- **MoE (Mixture-of-Experts)** — Replacing a single dense MLP with `E` smaller expert MLPs and a learned router that executes only the top `k` experts per token, scaling total parameter capacity while keeping active FLOPs per token constant.
+- **Active Parameters** — The subset of model weights actually executed for each token. Equals total parameters in a dense model, and only `top_k / n_experts` of the expert FFN weights in a sparse MoE model.
+- **Expert Collapse** — A failure mode in MoE training where the router sends almost all tokens to 1–2 experts while starving the rest, wasting most of the model's parameter capacity.
+- **Load-Balancing Loss (`aux_loss`)** — Switch-style auxiliary routing penalty (`E × Σ f_i · P_i`) added to the training loss to keep tokens distributed evenly across MoE experts (`1.0` under uniform routing).
+- **MLA (Multi-Head Latent Attention)** — DeepSeek-style attention that compresses `K` and `V` into a single narrow latent vector (`c_kv`) in the KV cache and up-projects back to all attention heads, shrinking cache memory far beyond GQA.
+- **Decoupled RoPE** — Splitting MLA's head dimension into a non-rotary content subspace (`nope`) from `c_kv` and a small shared rotary subspace (`k_rope`) so position rotations don't prevent compressing or absorbing the KV cache.
 
 ## Inference Mechanics
 

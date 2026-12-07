@@ -27,6 +27,11 @@ interface ParsedRunSpec {
   qk_norm?: boolean;
   compile?: boolean;
   n_kv_heads?: number | "mha";
+  n_experts?: number;
+  top_k?: number;
+  aux_loss_coef?: number;
+  attn_type?: "gqa" | "mla";
+  kv_lora_rank?: number;
 }
 
 function parseRunBlock(raw: string): ParsedRunSpec | null {
@@ -68,6 +73,15 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   } else if (map.n_kv_heads && Number.isFinite(Number(map.n_kv_heads))) {
     spec.n_kv_heads = Number(map.n_kv_heads);
   }
+  if (map.n_experts && Number.isFinite(Number(map.n_experts))) spec.n_experts = Number(map.n_experts);
+  if (map.top_k && Number.isFinite(Number(map.top_k))) spec.top_k = Number(map.top_k);
+  if (map.aux_loss_coef !== undefined && Number.isFinite(Number(map.aux_loss_coef))) {
+    spec.aux_loss_coef = Number(map.aux_loss_coef);
+  }
+  if (map.attn_type === "gqa" || map.attn_type === "mla") spec.attn_type = map.attn_type;
+  if (map.kv_lora_rank && Number.isFinite(Number(map.kv_lora_rank))) {
+    spec.kv_lora_rank = Number(map.kv_lora_rank);
+  }
   return spec;
 }
 
@@ -107,6 +121,14 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
   if (spec.compile === false) parts.push("--no-compile");
   const kv = resolveKvHeads(spec.n_kv_heads, preset);
   if (kv !== undefined) parts.push(`--n-kv-heads ${kv}`);
+  if (spec.n_experts && spec.n_experts > 1) {
+    parts.push(`--n-experts ${spec.n_experts}`, `--top-k ${spec.top_k ?? 2}`);
+    if (spec.aux_loss_coef !== undefined) parts.push(`--aux-loss-coef ${spec.aux_loss_coef}`);
+  }
+  if (spec.attn_type === "mla") {
+    parts.push("--attn-type mla");
+    if (spec.kv_lora_rank !== undefined) parts.push(`--kv-lora-rank ${spec.kv_lora_rank}`);
+  }
   return parts.join(" ");
 }
 
@@ -190,6 +212,11 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         if (spec.compile !== undefined) payload.compile = spec.compile;
         const kv = resolveKvHeads(spec.n_kv_heads, preset);
         if (kv !== undefined) payload.n_kv_heads = kv;
+        if (spec.n_experts !== undefined) payload.n_experts = spec.n_experts;
+        if (spec.top_k !== undefined) payload.top_k = spec.top_k;
+        if (spec.aux_loss_coef !== undefined) payload.aux_loss_coef = spec.aux_loss_coef;
+        if (spec.attn_type !== undefined) payload.attn_type = spec.attn_type;
+        if (spec.kv_lora_rank !== undefined) payload.kv_lora_rank = spec.kv_lora_rank;
       }
       const created = await ctx.startJob(payload);
       setLastJobId(created.id);

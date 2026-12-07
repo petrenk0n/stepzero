@@ -149,6 +149,21 @@ export const KNOWN_CHARTS: ChartSpec[] = [
     allowLog: true,
   },
   {
+    key: "aux_loss",
+    title: "MoE load-balance loss",
+    description:
+      "Switch auxiliary routing loss (E · Σ f_i · P_i). Stays near 1.0 when tokens distribute evenly across experts and climbs if routing collapses.",
+    group: "objective",
+  },
+  {
+    key: "expert_max_load",
+    title: "Busiest expert share",
+    description:
+      "Fraction of token-expert assignments hitting the single busiest expert. Uniform routing across 8 experts sits near 0.125; values climbing toward 0.5+ signal expert collapse.",
+    group: "objective",
+    domain: [0, 1],
+  },
+  {
     key: "reward",
     title: "Verifier reward",
     description:

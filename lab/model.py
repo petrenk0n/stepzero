@@ -31,16 +31,38 @@ class ModelConfig:
     norm_eps: float = 1e-6
     qk_norm: bool = True
     tie_embeddings: bool = True
+    # Milestone 2: optional Sparse MoE & Multi-Head Latent Attention (MLA)
+    n_experts: int = 1  # >1 enables top-k MoE FFN instead of dense SwiGLU
+    top_k: int = 2  # active experts per token when n_experts > 1
+    d_ff_expert: int | None = None  # defaults to d_ff // top_k (rounded to 64) for matched active FLOPs
+    aux_loss_coef: float = 0.01  # Switch-style load-balancing loss weight
+    attn_type: str = "gqa"  # "gqa" or "mla"
+    kv_lora_rank: int = 128  # MLA compressed KV latent dimension
+    rope_head_dim: int = 32  # MLA decoupled RoPE dimension per head
 
     @property
     def head_dim(self) -> int:
         assert self.d_model % self.n_heads == 0
         return self.d_model // self.n_heads
 
+    @property
+    def expert_d_ff(self) -> int:
+        if self.d_ff_expert is not None:
+            return self.d_ff_expert
+        return max(64, round((self.d_ff / max(1, self.top_k)) / 64) * 64)
+
     def __post_init__(self) -> None:
         assert self.d_model % self.n_heads == 0, "d_model must be divisible by n_heads"
         assert self.n_heads % self.n_kv_heads == 0, "n_heads must be divisible by n_kv_heads"
         assert self.head_dim % 2 == 0, "head_dim must be even for RoPE"
+        assert self.n_experts >= 1, "n_experts must be >= 1"
+        if self.n_experts > 1:
+            assert 1 <= self.top_k <= self.n_experts, "top_k must be in [1, n_experts]"
+        assert self.attn_type in ("gqa", "mla"), f"Unknown attn_type: {self.attn_type}"
+        if self.attn_type == "mla":
+            assert self.rope_head_dim % 2 == 0 and self.rope_head_dim < self.head_dim, (
+                "rope_head_dim must be even and < head_dim for MLA"
+            )
 
 
 class RMSNorm(nn.Module):
@@ -115,6 +137,41 @@ class KVCache:
         self.pos += n_tokens
 
 
+class MLACache:
+    """Static compressed KV cache for MLA: stores only (c_kv, k_rope) per layer."""
+
+    def __init__(
+        self,
+        n_layers: int,
+        batch_size: int,
+        max_seq_len: int,
+        kv_lora_rank: int,
+        rope_head_dim: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> None:
+        self.c_kv = torch.zeros((n_layers, batch_size, max_seq_len, kv_lora_rank), device=device, dtype=dtype)
+        self.k_rope = torch.zeros((n_layers, batch_size, max_seq_len, rope_head_dim), device=device, dtype=dtype)
+        self.pos = 0
+        self.max_seq_len = max_seq_len
+
+    def update(
+        self,
+        layer_idx: int,
+        c_kv_new: torch.Tensor,
+        k_rope_new: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        t = c_kv_new.size(1)
+        end = self.pos + t
+        assert end <= self.max_seq_len, f"MLA cache overflow: {end} > {self.max_seq_len}"
+        self.c_kv[layer_idx, :, self.pos : end, :] = c_kv_new
+        self.k_rope[layer_idx, :, self.pos : end, :] = k_rope_new
+        return self.c_kv[layer_idx, :, :end, :], self.k_rope[layer_idx, :, :end, :]
+
+    def advance(self, n_tokens: int) -> None:
+        self.pos += n_tokens
+
+
 class GroupedQueryAttention(nn.Module):
     def __init__(self, cfg: ModelConfig, layer_idx: int) -> None:
         super().__init__()
@@ -174,31 +231,148 @@ class GroupedQueryAttention(nn.Module):
         return self.wo(y)
 
 
-class SwiGLU(nn.Module):
-    def __init__(self, cfg: ModelConfig) -> None:
-        super().__init__()
-        self.w_gate = nn.Linear(cfg.d_model, cfg.d_ff, bias=False)
-        self.w_up = nn.Linear(cfg.d_model, cfg.d_ff, bias=False)
-        self.w_down = nn.Linear(cfg.d_ff, cfg.d_model, bias=False)
+class MultiHeadLatentAttention(nn.Module):
+    """DeepSeek-style Multi-Head Latent Attention (low-rank KV compression + decoupled RoPE)."""
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))
-
-
-class TransformerBlock(nn.Module):
     def __init__(self, cfg: ModelConfig, layer_idx: int) -> None:
         super().__init__()
-        self.norm1 = RMSNorm(cfg.d_model, cfg.norm_eps)
-        self.attn = GroupedQueryAttention(cfg, layer_idx)
-        self.norm2 = RMSNorm(cfg.d_model, cfg.norm_eps)
-        self.mlp = SwiGLU(cfg)
+        self.layer_idx = layer_idx
+        self.n_heads = cfg.n_heads
+        self.head_dim = cfg.head_dim
+        self.rope_dim = cfg.rope_head_dim
+        self.nope_dim = cfg.head_dim - cfg.rope_head_dim
+        self.kv_lora_rank = cfg.kv_lora_rank
+
+        # Query splits into non-positional (nope) and rotary (rope) subspaces
+        self.wq_nope = nn.Linear(cfg.d_model, cfg.n_heads * self.nope_dim, bias=False)
+        self.wq_rope = nn.Linear(cfg.d_model, cfg.n_heads * self.rope_dim, bias=False)
+
+        # Shared low-rank KV compression + single shared rotary key
+        self.w_dkv = nn.Linear(cfg.d_model, cfg.kv_lora_rank, bias=False)
+        self.kv_norm = RMSNorm(cfg.kv_lora_rank, cfg.norm_eps)
+        self.w_uk = nn.Linear(cfg.kv_lora_rank, cfg.n_heads * self.nope_dim, bias=False)
+        self.w_uv = nn.Linear(cfg.kv_lora_rank, cfg.n_heads * cfg.head_dim, bias=False)
+        self.w_kr = nn.Linear(cfg.d_model, self.rope_dim, bias=False)
+
+        self.wo = nn.Linear(cfg.n_heads * cfg.head_dim, cfg.d_model, bias=False)
+        self.q_norm = RMSNorm(cfg.head_dim, cfg.norm_eps) if cfg.qk_norm else None
+        self.k_norm = RMSNorm(cfg.head_dim, cfg.norm_eps) if cfg.qk_norm else None
 
     def forward(
         self,
         x: torch.Tensor,
         cos: torch.Tensor,
         sin: torch.Tensor,
-        kv_cache: KVCache | None = None,
+        kv_cache: MLACache | None = None,
+    ) -> torch.Tensor:
+        b, t, _ = x.shape
+
+        q_nope = self.wq_nope(x).view(b, t, self.n_heads, self.nope_dim).transpose(1, 2)
+        q_rope = self.wq_rope(x).view(b, t, self.n_heads, self.rope_dim).transpose(1, 2)
+        q_rope = apply_rope(q_rope, cos, sin)
+
+        # Compress KV into tiny latent c_kv and single rotary key k_rope
+        c_kv = self.kv_norm(self.w_dkv(x))  # (B, T, kv_lora_rank)
+        k_rope = self.w_kr(x).view(b, 1, t, self.rope_dim)
+        k_rope = apply_rope(k_rope, cos, sin).squeeze(1)  # (B, T, rope_dim)
+
+        if kv_cache is not None:
+            c_kv, k_rope = kv_cache.update(self.layer_idx, c_kv, k_rope)
+
+        total_t = c_kv.size(1)
+        k_nope = self.w_uk(c_kv).view(b, total_t, self.n_heads, self.nope_dim).transpose(1, 2)
+        v = self.w_uv(c_kv).view(b, total_t, self.n_heads, self.head_dim).transpose(1, 2)
+        k_rope_h = k_rope[:, None, :, :].expand(b, self.n_heads, total_t, self.rope_dim)
+
+        q = torch.cat((q_nope, q_rope), dim=-1)
+        k = torch.cat((k_nope, k_rope_h), dim=-1)
+
+        if self.q_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
+
+        is_causal = kv_cache is None or (t > 1 and kv_cache.pos == 0)
+        if kv_cache is not None and t > 1 and kv_cache.pos > 0:
+            q_pos = torch.arange(kv_cache.pos, kv_cache.pos + t, device=x.device)[:, None]
+            k_pos = torch.arange(total_t, device=x.device)[None, :]
+            y = F.scaled_dot_product_attention(q, k, v, attn_mask=(k_pos <= q_pos))
+        else:
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=is_causal)
+
+        y = y.transpose(1, 2).contiguous().view(b, t, self.n_heads * self.head_dim)
+        return self.wo(y)
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, d_model: int, d_ff: int) -> None:
+        super().__init__()
+        self.w_gate = nn.Linear(d_model, d_ff, bias=False)
+        self.w_up = nn.Linear(d_model, d_ff, bias=False)
+        self.w_down = nn.Linear(d_ff, d_model, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))
+
+
+class MoELayer(nn.Module):
+    """Sparse Top-k Mixture-of-Experts FFN with Switch-style load-balancing loss."""
+
+    def __init__(self, cfg: ModelConfig) -> None:
+        super().__init__()
+        self.n_experts = cfg.n_experts
+        self.top_k = cfg.top_k
+        self.router = nn.Linear(cfg.d_model, cfg.n_experts, bias=False)
+        self.experts = nn.ModuleList(
+            [SwiGLU(cfg.d_model, cfg.expert_d_ff) for _ in range(cfg.n_experts)]
+        )
+        self.last_aux_loss: torch.Tensor | None = None
+        self.last_max_load: torch.Tensor | None = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, t, d = x.shape
+        x_flat = x.view(-1, d)  # (N, D)
+        n_tokens = x_flat.size(0)
+
+        logits = self.router(x_flat)  # (N, E)
+        probs = F.softmax(logits.float(), dim=-1)
+        topk_probs, topk_idx = torch.topk(probs, self.top_k, dim=-1)  # (N, K)
+        topk_weights = (topk_probs / topk_probs.sum(dim=-1, keepdim=True)).to(x.dtype)
+
+        # Switch load-balancing loss: E * sum(f_i * P_i); equals 1.0 under uniform routing
+        counts = torch.bincount(topk_idx.reshape(-1), minlength=self.n_experts).float()
+        f = counts / (n_tokens * self.top_k)
+        p_mean = probs.mean(dim=0)
+        self.last_aux_loss = self.n_experts * (f * p_mean).sum()
+        self.last_max_load = f.max().detach()
+
+        out = torch.zeros_like(x_flat)
+        for e, expert in enumerate(self.experts):
+            token_idx, k_slot = torch.where(topk_idx == e)
+            if token_idx.numel() == 0:
+                continue
+            y_e = expert(x_flat[token_idx])
+            out.index_add_(0, token_idx, y_e * topk_weights[token_idx, k_slot, None])
+        return out.view(b, t, d)
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, cfg: ModelConfig, layer_idx: int) -> None:
+        super().__init__()
+        self.norm1 = RMSNorm(cfg.d_model, cfg.norm_eps)
+        self.attn: nn.Module = (
+            MultiHeadLatentAttention(cfg, layer_idx)
+            if cfg.attn_type == "mla"
+            else GroupedQueryAttention(cfg, layer_idx)
+        )
+        self.norm2 = RMSNorm(cfg.d_model, cfg.norm_eps)
+        self.mlp: nn.Module = MoELayer(cfg) if cfg.n_experts > 1 else SwiGLU(cfg.d_model, cfg.d_ff)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        kv_cache: KVCache | MLACache | None = None,
     ) -> torch.Tensor:
         x = x + self.attn(self.norm1(x), cos, sin, kv_cache)
         x = x + self.mlp(self.norm2(x))
@@ -217,7 +391,8 @@ class Transformer(nn.Module):
         if cfg.tie_embeddings:
             self.lm_head.weight = self.tok_emb.weight
 
-        cos, sin = precompute_rope(cfg.seq_len, cfg.head_dim, cfg.rope_theta)
+        rope_dim = cfg.rope_head_dim if cfg.attn_type == "mla" else cfg.head_dim
+        cos, sin = precompute_rope(cfg.seq_len, rope_dim, cfg.rope_theta)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
 
@@ -226,7 +401,14 @@ class Transformer(nn.Module):
         resid_std = 0.02 / math.sqrt(2 * cfg.n_layers)
         for block in self.blocks:
             nn.init.normal_(block.attn.wo.weight, mean=0.0, std=resid_std)
-            nn.init.normal_(block.mlp.w_down.weight, mean=0.0, std=resid_std)
+            if isinstance(block.mlp, MoELayer):
+                for expert in block.mlp.experts:
+                    nn.init.normal_(expert.w_down.weight, mean=0.0, std=resid_std)
+            else:
+                nn.init.normal_(block.mlp.w_down.weight, mean=0.0, std=resid_std)
+
+        self.last_aux_loss: torch.Tensor | None = None
+        self.last_max_expert_load: torch.Tensor | None = None
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:
@@ -246,17 +428,26 @@ class Transformer(nn.Module):
                 total += p.numel()
         return total
 
+    def active_params(self, non_embedding: bool = False) -> int:
+        """Parameters executed per token (equals num_params for dense; top_k/n_experts for MoE)."""
+        total = self.num_params(non_embedding=non_embedding)
+        if self.cfg.n_experts <= 1:
+            return total
+        inactive_experts = self.cfg.n_experts - self.cfg.top_k
+        per_expert = 3 * self.cfg.d_model * self.cfg.expert_d_ff
+        return total - self.cfg.n_layers * inactive_experts * per_expert
+
     def flops_per_token(self, seq_len: int | None = None) -> float:
-        """Exact training FLOPs/token: 6 * N_non_emb + 12 * L * H * D * T (PaLM/Chinchilla)."""
+        """Exact training FLOPs/token: 6 * N_active_non_emb + 12 * L * H * D * T (PaLM/Chinchilla)."""
         t = seq_len or self.cfg.seq_len
-        n = self.num_params(non_embedding=True)
+        n = self.active_params(non_embedding=True)
         return 6.0 * n + 12.0 * self.cfg.n_layers * self.cfg.n_heads * self.cfg.head_dim * t
 
     def forward(
         self,
         idx: torch.Tensor,
         targets: torch.Tensor | None = None,
-        kv_cache: KVCache | None = None,
+        kv_cache: KVCache | MLACache | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         _, t = idx.shape
         pos_offset = kv_cache.pos if kv_cache is not None else 0
@@ -284,6 +475,23 @@ class Transformer(nn.Module):
                 targets.view(-1),
                 ignore_index=-100,
             )
+            if self.cfg.n_experts > 1:
+                aux_terms = [
+                    b.mlp.last_aux_loss
+                    for b in self.blocks
+                    if isinstance(b.mlp, MoELayer) and b.mlp.last_aux_loss is not None
+                ]
+                loads = [
+                    b.mlp.last_max_load
+                    for b in self.blocks
+                    if isinstance(b.mlp, MoELayer) and b.mlp.last_max_load is not None
+                ]
+                if aux_terms:
+                    aux_mean = torch.stack(aux_terms).mean()
+                    self.last_aux_loss = aux_mean.detach()
+                    self.last_max_expert_load = torch.stack(loads).max().detach() if loads else None
+                    if self.training and self.cfg.aux_loss_coef > 0:
+                        loss = loss + self.cfg.aux_loss_coef * aux_mean
         return logits, loss
 
     @torch.inference_mode()
@@ -294,19 +502,31 @@ class Transformer(nn.Module):
         temperature: float = 0.8,
         top_p: float = 0.9,
     ) -> torch.Tensor:
-        """Autoregressive decoding using our pre-allocated static KVCache."""
+        """Autoregressive decoding using our pre-allocated static KVCache or MLACache."""
         self.eval()
         b, t = prompt_ids.shape
         max_len = min(self.cfg.seq_len, t + max_new_tokens)
-        cache = KVCache(
-            n_layers=self.cfg.n_layers,
-            batch_size=b,
-            n_kv_heads=self.cfg.n_kv_heads,
-            max_seq_len=max_len,
-            head_dim=self.cfg.head_dim,
-            device=prompt_ids.device,
-            dtype=self.tok_emb.weight.dtype,
-        )
+        cache: KVCache | MLACache
+        if self.cfg.attn_type == "mla":
+            cache = MLACache(
+                n_layers=self.cfg.n_layers,
+                batch_size=b,
+                max_seq_len=max_len,
+                kv_lora_rank=self.cfg.kv_lora_rank,
+                rope_head_dim=self.cfg.rope_head_dim,
+                device=prompt_ids.device,
+                dtype=self.tok_emb.weight.dtype,
+            )
+        else:
+            cache = KVCache(
+                n_layers=self.cfg.n_layers,
+                batch_size=b,
+                n_kv_heads=self.cfg.n_kv_heads,
+                max_seq_len=max_len,
+                head_dim=self.cfg.head_dim,
+                device=prompt_ids.device,
+                dtype=self.tok_emb.weight.dtype,
+            )
 
         logits, _ = self(prompt_ids, kv_cache=cache)
         out = [prompt_ids]

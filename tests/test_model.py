@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from lab.model import KVCache, ModelConfig, RMSNorm, Transformer, apply_rope, precompute_rope
+from lab.model import KVCache, MLACache, ModelConfig, RMSNorm, Transformer, apply_rope, precompute_rope
 
 
 def _tiny_cfg(**overrides) -> ModelConfig:
@@ -121,3 +121,60 @@ def test_generate_smoke() -> None:
     out = model.generate(prompt, max_new_tokens=10, temperature=0.0)
     assert out.shape == (1, 16)
     torch.testing.assert_close(out[:, :6], prompt)
+
+
+def test_moe_active_params_and_backward() -> None:
+    """Sparse MoE must have fewer active params than total params, finite aux loss, and valid grads."""
+    torch.manual_seed(11)
+    cfg = _tiny_cfg(n_experts=4, top_k=2, d_ff_expert=64, aux_loss_coef=0.01)
+    model = Transformer(cfg)
+    assert model.active_params() < model.num_params()
+
+    x = torch.randint(0, cfg.vocab_size, (2, 16))
+    y = torch.randint(0, cfg.vocab_size, (2, 16))
+    logits, loss = model(x, targets=y)
+    assert logits.shape == (2, 16, cfg.vocab_size)
+    assert loss is not None and torch.isfinite(loss)
+    assert model.last_aux_loss is not None and model.last_aux_loss.item() > 0.5
+    loss.backward()
+
+    for name, p in model.named_parameters():
+        if "router" in name or "tok_emb" in name or "norm" in name:
+            assert p.grad is not None and torch.isfinite(p.grad).all(), f"Bad grad on {name}"
+
+
+def test_mla_causality_and_cache_equivalence() -> None:
+    """MLA must be strictly causal and MLACache prefill+decode must match full forward pass."""
+    torch.manual_seed(19)
+    cfg = _tiny_cfg(attn_type="mla", kv_lora_rank=24, rope_head_dim=8)
+    model = Transformer(cfg).eval()
+    tokens = torch.randint(0, cfg.vocab_size, (2, 16))
+
+    with torch.no_grad():
+        # Strict causality check
+        tokens2 = tokens.clone()
+        tokens2[:, 8:] = (tokens2[:, 8:] + 1) % cfg.vocab_size
+        y1, _ = model(tokens)
+        y2, _ = model(tokens2)
+        torch.testing.assert_close(y1[:, :8, :], y2[:, :8, :], atol=1e-5, rtol=1e-5)
+        assert not torch.allclose(y1[:, 8:, :], y2[:, 8:, :])
+
+        # Exact MLACache prefill + decode equivalence
+        cache = MLACache(
+            n_layers=cfg.n_layers,
+            batch_size=2,
+            max_seq_len=cfg.seq_len,
+            kv_lora_rank=cfg.kv_lora_rank,
+            rope_head_dim=cfg.rope_head_dim,
+            device=tokens.device,
+            dtype=torch.float32,
+        )
+        prefill_logits, _ = model(tokens[:, :9], kv_cache=cache)
+        torch.testing.assert_close(prefill_logits, y1[:, :9, :], atol=1e-4, rtol=1e-4)
+        for pos in range(9, 16):
+            step_logits, _ = model(tokens[:, pos : pos + 1], kv_cache=cache)
+            torch.testing.assert_close(step_logits, y1[:, pos : pos + 1, :], atol=1e-4, rtol=1e-4)
+
+    # Also check MLA generate smoke
+    out = model.generate(tokens[:1, :6], max_new_tokens=6, temperature=0.0)
+    assert out.shape == (1, 12)

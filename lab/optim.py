@@ -85,6 +85,7 @@ def build_optimizers(
             p.ndim == 2
             and pname.startswith("blocks.")
             and "norm" not in pname
+            and "router" not in pname
         )
         if name == "muon" and is_block_matrix:
             muon_params.append(p)

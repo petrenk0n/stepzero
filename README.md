@@ -20,7 +20,7 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 
 | Path | What it is |
 | --- | --- |
-| `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, grouped-query attention, KV cache |
+| `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, MLA, Sparse MoE, KV/MLA cache |
 | `lab/optim.py` | AdamW, and Muon for the 2-D weight matrices |
 | `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
@@ -129,9 +129,13 @@ Available now:
   accounting, `torch.compile`, and MFU with a compiled vs eager ablation.
 - **06 · Optimizers and learning-rate schedules.** AdamW, hybrid Muon (Newton-Schulz
   orthogonalization), and WSD vs Cosine schedules with a live AdamW vs Muon ablation.
+- **07 · Mixture-of-Experts (MoE).** Top-k routing, active vs total parameters, Switch
+  load-balancing loss, and a Dense vs MoE / expert-collapse ablation.
+- **08 · Multi-Head Latent Attention (MLA).** Low-rank KV compression (`c_kv`), decoupled
+  RoPE, static `MLACache`, and a GQA vs MLA ablation.
 
-Coming next: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL
-with verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
+Coming next: PPO on fast RL environments, SFT, LoRA, DPO, RL with verifiable rewards
+(GRPO), and multi-GPU training with DDP and FSDP.
 
 ## Running on a remote GPU
 

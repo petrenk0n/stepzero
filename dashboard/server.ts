@@ -500,6 +500,41 @@ function buildJobSpec(body: Record<string, unknown>): {
   if (body.qk_norm === false) argv.push("--no-qk-norm");
   if (body.compile === false) argv.push("--no-compile");
 
+  if (body.n_experts !== undefined && body.n_experts !== null && body.n_experts !== "") {
+    const experts = Number(body.n_experts);
+    if (!Number.isInteger(experts) || ![1, 4, 8].includes(experts)) {
+      throw new Error("n_experts must be 1, 4, or 8");
+    }
+    if (experts > 1) {
+      argv.push("--n-experts", String(experts));
+      const topK = Number(body.top_k ?? 2);
+      if (!Number.isInteger(topK) || topK < 1 || topK > experts) {
+        throw new Error(`top_k must be between 1 and ${experts}`);
+      }
+      argv.push("--top-k", String(topK));
+      if (body.aux_loss_coef !== undefined && body.aux_loss_coef !== null && body.aux_loss_coef !== "") {
+        const coef = Number(body.aux_loss_coef);
+        if (!Number.isFinite(coef) || coef < 0 || coef > 1.0) {
+          throw new Error("aux_loss_coef must be between 0 and 1.0");
+        }
+        argv.push("--aux-loss-coef", String(coef));
+      }
+    }
+  }
+
+  if (body.attn_type === "mla") {
+    argv.push("--attn-type", "mla");
+    if (body.kv_lora_rank !== undefined && body.kv_lora_rank !== null && body.kv_lora_rank !== "") {
+      const rank = Number(body.kv_lora_rank);
+      if (!Number.isInteger(rank) || rank < 32 || rank > 512) {
+        throw new Error("kv_lora_rank must be an integer between 32 and 512");
+      }
+      argv.push("--kv-lora-rank", String(rank));
+    }
+  } else if (body.attn_type !== undefined && body.attn_type !== "gqa") {
+    throw new Error(`Invalid attn_type: ${String(body.attn_type)}`);
+  }
+
   if (body.n_kv_heads !== undefined && body.n_kv_heads !== null && body.n_kv_heads !== "") {
     const kv = Number(body.n_kv_heads);
     const heads = PRESET_HEADS[preset];
