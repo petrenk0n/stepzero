@@ -32,6 +32,10 @@ interface ParsedRunSpec {
   aux_loss_coef?: number;
   attn_type?: "gqa" | "mla";
   kv_lora_rank?: number;
+  updates?: number;
+  clip_eps?: number;
+  ent_coef?: number;
+  gae_lambda?: number;
 }
 
 function parseRunBlock(raw: string): ParsedRunSpec | null {
@@ -50,7 +54,8 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
     kind !== "verify_model" &&
     kind !== "bench_gpu" &&
     kind !== "bench_kv_cache" &&
-    kind !== "train_m1"
+    kind !== "train_m1" &&
+    kind !== "train_ppo"
   ) {
     return null;
   }
@@ -82,6 +87,16 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.kv_lora_rank && Number.isFinite(Number(map.kv_lora_rank))) {
     spec.kv_lora_rank = Number(map.kv_lora_rank);
   }
+  if (map.updates && Number.isFinite(Number(map.updates))) spec.updates = Number(map.updates);
+  if (map.clip_eps !== undefined && Number.isFinite(Number(map.clip_eps))) {
+    spec.clip_eps = Number(map.clip_eps);
+  }
+  if (map.ent_coef !== undefined && Number.isFinite(Number(map.ent_coef))) {
+    spec.ent_coef = Number(map.ent_coef);
+  }
+  if (map.gae_lambda !== undefined && Number.isFinite(Number(map.gae_lambda))) {
+    spec.gae_lambda = Number(map.gae_lambda);
+  }
   return spec;
 }
 
@@ -105,6 +120,18 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
   }
   if (spec.kind === "bench_gpu") {
     return "PYTHONPATH=. python scripts/bench_gpu.py";
+  }
+  if (spec.kind === "train_ppo") {
+    const parts = [
+      "PYTHONPATH=. python scripts/train_ppo.py",
+      `--name ${spec.name ?? "m3-ppo-cartpole"}`,
+      `--updates ${spec.updates ?? 80}`,
+    ];
+    if (spec.clip_eps !== undefined) parts.push(`--clip-eps ${spec.clip_eps}`);
+    if (spec.ent_coef !== undefined) parts.push(`--ent-coef ${spec.ent_coef}`);
+    if (spec.gae_lambda !== undefined) parts.push(`--gae-lambda ${spec.gae_lambda}`);
+    if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
+    return parts.join(" ");
   }
   const name = spec.name ?? `m1-${preset}-${spec.optim ?? "adamw"}`;
   const parts = [
@@ -137,6 +164,7 @@ const SCRIPT_PATHS: Record<JobKind, string> = {
   bench_gpu: "scripts/bench_gpu.py",
   bench_kv_cache: "scripts/bench_kv_cache.py",
   train_m1: "scripts/train_m1.py",
+  train_ppo: "scripts/train_ppo.py",
 };
 
 export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string }) {
@@ -200,7 +228,15 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
     setSubmitting(true);
     try {
       const payload: Record<string, unknown> = { kind: spec.kind };
-      if (spec.kind !== "bench_gpu") payload.preset = preset;
+      if (spec.kind !== "bench_gpu" && spec.kind !== "train_ppo") payload.preset = preset;
+      if (spec.kind === "train_ppo") {
+        if (spec.name) payload.name = spec.name;
+        if (spec.updates !== undefined) payload.updates = spec.updates;
+        if (spec.clip_eps !== undefined) payload.clip_eps = spec.clip_eps;
+        if (spec.ent_coef !== undefined) payload.ent_coef = spec.ent_coef;
+        if (spec.gae_lambda !== undefined) payload.gae_lambda = spec.gae_lambda;
+        if (spec.lr !== undefined) payload.lr = spec.lr;
+      }
       if (spec.kind === "train_m1") {
         if (spec.name) payload.name = spec.name;
         if (spec.optim) payload.optim = spec.optim;
@@ -283,7 +319,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         </div>
       </div>
 
-      {spec.kind !== "bench_gpu" && (
+      {spec.kind !== "bench_gpu" && spec.kind !== "train_ppo" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2 text-[12px]">
           <span className="text-muted-foreground">
             Model preset
@@ -369,7 +405,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             ) : (
-              job.kind === "train_m1" &&
+              (job.kind === "train_m1" || job.kind === "train_ppo") &&
               job.status === "running" && (
                 <span className="font-mono text-[11.5px] text-muted-foreground">
                   Initializing run…

@@ -1643,6 +1643,177 @@ const MlaCacheWidget = memo(function MlaCacheWidget() {
   );
 });
 
+const PpoClipLabWidget = memo(function PpoClipLabWidget() {
+  const [adv, setAdv] = useState(1.2);
+  const [eps, setEps] = useState(0.2);
+  const [ratio, setRatio] = useState(1.35);
+  const [lam, setLam] = useState(0.95);
+
+  const rMin = 0.2;
+  const rMax = 2.0;
+  const clipLo = 1 - eps;
+  const clipHi = 1 + eps;
+
+  const evalObj = (r: number) => {
+    const unclipped = r * adv;
+    const clipped = Math.max(clipLo, Math.min(clipHi, r)) * adv;
+    return { unclipped, ppo: Math.min(unclipped, clipped) };
+  };
+
+  const cur = evalObj(ratio);
+  const isClipped = (adv > 0 && ratio > clipHi) || (adv < 0 && ratio < clipLo);
+
+  const { unclippedPts, ppoPts, sy } = useMemo(() => {
+    const maxAbs = Math.max(1.5, Math.abs(adv) * rMax);
+    const sx = (r: number) => 36 + ((r - rMin) / (rMax - rMin)) * 248;
+    const mapY = (v: number) => 114 - (v / maxAbs) * 72;
+    const u: string[] = [];
+    const p: string[] = [];
+    for (let i = 0; i <= 72; i++) {
+      const r = rMin + (i / 72) * (rMax - rMin);
+      const val = evalObj(r);
+      u.push(`${sx(r).toFixed(1)},${mapY(val.unclipped).toFixed(1)}`);
+      p.push(`${sx(r).toFixed(1)},${mapY(val.ppo).toFixed(1)}`);
+    }
+    return { unclippedPts: u.join(" "), ppoPts: p.join(" "), sy: mapY };
+  }, [adv, eps]);
+
+  const sx = (r: number) => 36 + ((r - rMin) / (rMax - rMin)) * 248;
+
+  // GAE credit propagation backwards from a single +1.0 surprise at step t=5
+  const gaeWeights = useMemo(() => {
+    const gamma = 0.99;
+    return Array.from({ length: 6 }, (_, t) => (gamma * lam) ** (5 - t));
+  }, [lam]);
+
+  return (
+    <WidgetShell
+      title="PPO clipped objective & GAE credit assignment"
+      subtitle="Drag ratio r past 1±ε to watch PPO flatten the slope to zero, and slide GAE λ to see how far reward propagates backward."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Advantage (A)"
+          value={adv}
+          display={`${adv >= 0 ? "+" : ""}${adv.toFixed(1)} (${adv > 0 ? "good action" : adv < 0 ? "bad action" : "neutral"})`}
+          min={-2.0}
+          max={2.0}
+          step={0.2}
+          onChange={setAdv}
+        />
+        <ControlSlider
+          label="Policy ratio r = π_new / π_old"
+          value={ratio}
+          display={ratio.toFixed(2)}
+          min={0.2}
+          max={2.0}
+          step={0.05}
+          onChange={setRatio}
+        />
+        <ControlSlider
+          label="Clip epsilon (ε)"
+          value={eps}
+          display={`±${eps.toFixed(2)} ([${clipLo.toFixed(2)}, ${clipHi.toFixed(2)}])`}
+          min={0.05}
+          max={0.45}
+          step={0.05}
+          onChange={setEps}
+        />
+        <ControlSlider
+          label="GAE lambda (λ)"
+          value={lam}
+          display={`${lam.toFixed(2)} (${lam === 0 ? "1-step TD" : lam === 1 ? "full Monte Carlo" : "balanced"})`}
+          min={0.0}
+          max={1.0}
+          step={0.05}
+          onChange={setLam}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 640 225"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {/* Left: PPO clipped surrogate L_CLIP(r) */}
+        <text x={36} y={20} fill="var(--foreground)" fontSize={11}>
+          PPO objective L_CLIP(r)
+        </text>
+        <rect
+          x={sx(clipLo)}
+          y={34}
+          width={Math.max(2, sx(clipHi) - sx(clipLo))}
+          height={154}
+          fill="var(--good)"
+          opacity={0.08}
+        />
+        <line x1={36} y1={114} x2={284} y2={114} stroke="var(--border)" />
+        <line x1={sx(1.0)} y1={34} x2={sx(1.0)} y2={188} stroke="var(--border)" strokeDasharray="3 3" />
+        <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth={1.6} strokeDasharray="4 3" opacity={0.55} points={unclippedPts} />
+        <polyline fill="none" stroke="var(--good)" strokeWidth={2.5} points={ppoPts} />
+        <circle
+          cx={sx(ratio)}
+          cy={sy(cur.ppo)}
+          r={5.5}
+          fill={isClipped ? "var(--warn)" : "var(--good)"}
+          stroke="var(--card)"
+          strokeWidth={1.5}
+        />
+        <text x={284} y={20} fill={isClipped ? "var(--warn)" : "var(--good)"} fontSize={10} textAnchor="end">
+          {isClipped ? "CLIPPED (grad = 0)" : "Active grad"}
+        </text>
+        <text x={36} y={208} fill="var(--muted-foreground)" fontSize={10}>
+          r = 0.2
+        </text>
+        <text x={sx(1.0)} y={208} fill="var(--muted-foreground)" fontSize={10} textAnchor="middle">
+          r = 1.0
+        </text>
+        <text x={284} y={208} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+          r = 2.0
+        </text>
+
+        <line x1={314} y1={14} x2={314} y2={212} stroke="var(--border)" />
+
+        {/* Right: GAE credit propagation backward from step t=5 */}
+        <text x={342} y={20} fill="var(--foreground)" fontSize={11}>
+          GAE credit from step t=5 reward
+        </text>
+        <line x1={342} y1={186} x2={614} y2={186} stroke="var(--border)" />
+        {gaeWeights.map((w, i) => {
+          const barW = 30;
+          const x = 352 + i * 44;
+          const h = Math.max(2, w * 138);
+          return (
+            <g key={i}>
+              <rect x={x} y={186 - h} width={barW} height={h} rx={3} fill="var(--c1)" opacity={0.9} />
+              <text x={x + barW / 2} y={204} fill="var(--muted-foreground)" fontSize={9.5} textAnchor="middle">
+                t={i}
+              </text>
+              <text x={x + barW / 2} y={180 - h} fill="var(--foreground)" fontSize={9} textAnchor="middle">
+                {w.toFixed(2)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          unclipped r·A = <strong className="text-foreground">{cur.unclipped.toFixed(2)}</strong>
+        </span>
+        <span>
+          L_CLIP = <strong className="text-foreground">{cur.ppo.toFixed(2)}</strong>
+        </span>
+        <span>
+          gradient{" "}
+          <strong className={isClipped ? "text-warn" : "text-good"}>
+            {isClipped ? "0.00 (clamped)" : `${adv >= 0 ? "+" : ""}${adv.toFixed(2)}`}
+          </strong>
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -1655,6 +1826,7 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "lr-schedule-lab": LrScheduleLabWidget,
   "moe-router": MoeRouterWidget,
   "mla-cache": MlaCacheWidget,
+  "ppo-clip-lab": PpoClipLabWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

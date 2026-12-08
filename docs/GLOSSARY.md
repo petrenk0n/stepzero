@@ -48,3 +48,12 @@ Plain-English definitions of every term and acronym we use in `StepZero`. Update
 - **FLOPs & `6ND`** — Floating-point operations. Dense training takes ~`2N` FLOPs forward + `4N` backward = **`6N` FLOPs per token** (plus `12 * L * H * head_dim * T` for attention).
 - **MFU (Model FLOPs Utilization)** — `(Actual training FLOPs/sec) / (Hardware peak BF16 FLOPs/sec)`. Measures how efficiently your code uses the GPU; 35–55% on a single GPU is strong.
 - **Perplexity (`exp(loss)`)** — Intuitive reading of cross-entropy loss: a loss of `3.0` means perplexity `e^3 ≈ 20`, roughly as uncertain as guessing uniformly among 20 likely next tokens.
+
+## Reinforcement Learning & Post-Training
+
+- **Policy (`π`)** — The probability distribution over actions given a state (for an LLM, the model's next-token probability distribution given the prompt and tokens generated so far).
+- **Advantage (`A_t`)** — How much better an action turned out compared to the expected baseline (`V(s_t)` in PPO, or the group mean reward in GRPO). Positive advantage reinforces the action; negative advantage discourages it.
+- **GAE (Generalized Advantage Estimation)** — Exponentially weighted blend (`λ ∈ [0, 1]`) of 1-step TD errors and full Monte Carlo returns that trades off bias vs variance when assigning credit to earlier actions.
+- **PPO Clipping** — Clamping the policy probability ratio `r = π_new / π_old` inside `[1 − ε, 1 + ε]` so a single noisy rollout batch cannot push the policy too far and trigger collapse.
+- **Entropy Bonus** — Small positive reward for keeping policy entropy above zero during RL training, preventing premature collapse into repetitive deterministic behavior.
+- **KL Divergence** — Measures how far a new probability distribution (`π_new`) has drifted from a reference distribution (`π_old` or the frozen SFT checkpoint). Sharp spikes warn of policy instability or reward hacking.

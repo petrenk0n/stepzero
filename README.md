@@ -23,7 +23,9 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, MLA, Sparse MoE, KV/MLA cache |
 | `lab/optim.py` | AdamW, and Muon for the 2-D weight matrices |
 | `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
+| `lab/rl.py` | Vectorized CartPole physics + CleanRL-style ActorCritic, GAE, and PPO from scratch |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
+| `scripts/train_ppo.py` | Fast PPO training and clipping/entropy ablations logging live into the dashboard |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
@@ -133,9 +135,17 @@ Available now:
   load-balancing loss, and a Dense vs MoE / expert-collapse ablation.
 - **08 · Multi-Head Latent Attention (MLA).** Low-rank KV compression (`c_kv`), decoupled
   RoPE, static `MLACache`, and a GQA vs MLA ablation.
+- **09 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
+  zero-dependency vectorized CartPole environment with clipping and entropy ablations.
 
-Coming next: PPO on fast RL environments, SFT, LoRA, DPO, RL with verifiable rewards
-(GRPO), and multi-GPU training with DDP and FSDP.
+Coming next:
+- **Post-training, alignment, and model safety:** SFT (`-100` masking), LoRA, DPO, RL with
+  verifiable rewards (GRPO), and alignment failure modes (reward hacking, KL drift,
+  sycophancy, refusal/tool-boundary safety, and activation probing).
+- **Frontier upgrades and scaling:** multi-stream residuals (`mHC`), interleaved local and
+  global attention, looped Transformers (recurrent depth), multi-token prediction (MTP)
+  and speculative decoding, aux-loss-free MoE / `MuonH`, bits-per-byte (BPB) eval, and
+  multi-GPU training with DDP and FSDP2.
 
 ## Running on a remote GPU
 

@@ -194,9 +194,24 @@ export const KNOWN_CHARTS: ChartSpec[] = [
   },
   {
     key: "response_len",
-    title: "Response length",
+    title: "Response / episode length",
     description:
-      "Average generated tokens per RL rollout. Watch for runaway verbosity or sudden collapse.",
+      "Average generated tokens per RL rollout (or steps survived per episode in CartPole). Watch for runaway verbosity or sudden collapse.",
+    group: "rl",
+  },
+  {
+    key: "clip_frac",
+    title: "PPO clip fraction",
+    description:
+      "Share of policy ratio updates clamped by PPO's [1−ε, 1+ε] trust region. Healthy PPO typically sits around 0.05–0.25.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "value_loss",
+    title: "Value loss",
+    description:
+      "Mean squared error of the critic V(s) predicting discounted episode returns.",
     group: "rl",
   },
   {

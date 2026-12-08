@@ -22,8 +22,8 @@ Follow these steps in order—ask before installing system-wide services or modi
    - Run `PYTHONPATH=. python scripts/bench_gpu.py`.
    - Record the user's real GPU name, VRAM, peak BF16/FP16 TFLOPS, and recommended `--preset` (`tiny` / `small` / `medium`) in `NOTES.md`.
    - Pass `--peak-tflops <measured>` to `scripts/train_m1.py` so every MFU readout in the dashboard is accurate for their silicon.
-4. **Verify model unit tests:**
-   - Run `PYTHONPATH=. pytest -v tests/test_model.py` and confirm all 6 tests pass (RMSNorm, RoPE relative distance, strict causality, exact KVCache prefill+decode equivalence, `-100` masking, generation).
+4. **Verify unit tests:**
+   - Run `PYTHONPATH=. pytest -v tests/` and confirm all model and RL tests pass (RMSNorm, RoPE relative distance, strict causality, exact KVCache & MLACache prefill+decode equivalence, MoE active params/grads, `-100` masking, generation, CartPole physics, GAE, and PPO updates).
 5. **Build & start the local dashboard (`:8080`):**
    - `cd dashboard && bun install && bun run build && bun run start`
    - Optionally seed demo runs first (`python scripts/seed_demo.py`) if the user wants to explore the UI before their first real training run.
@@ -53,33 +53,40 @@ Follow these steps in order—ask before installing system-wide services or modi
 ```text
 stepzero/
   lab/
-    model.py        # Scratch modern Transformer (RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, KVCache)
+    model.py        # Scratch Transformer (RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, MLA, MoE, KV/MLA cache)
     optim.py        # Hybrid Muon (Newton-Schulz) + fused AdamW
+    rl.py           # Vectorized CartPole physics + ActorCritic, GAE, and PPO from scratch
     monitor.py      # Zero-dep append-only JSONL run logger (runs/<run_id>/)
   scripts/
-    bench_gpu.py    # Measures peak BF16/FP16 GEMM TFLOPS and recommends preset
-    train_m1.py     # Milestone 1 pretraining loop (--preset tiny|small|medium, --optim adamw|muon)
-    seed_demo.py    # Seeds example pretrain + RLVR runs for UI preview
+    bench_gpu.py      # Measures peak BF16/FP16 GEMM TFLOPS and recommends preset
+    verify_model.py   # Prints parameter breakdown and step-0 random loss
+    bench_kv_cache.py # Benchmarks prefill vs decode and KVCache exact-match speedup
+    train_m1.py       # Pretraining loop (dense, MoE, MLA; AdamW or Muon)
+    train_ppo.py      # Fast PPO training and clipping/entropy ablations
+    seed_demo.py      # Seeds example pretrain + RLVR runs for UI preview
   tests/
-    test_model.py   # Shape, causality, RoPE, KVCache, and gradient correctness tests
+    test_model.py     # Dense, MoE, MLA, RoPE, KVCache/MLACache, and gradient correctness tests
+    test_rl.py        # VectorCartPole, exact GAE, and PPO update tests
   docs/
     lesson-XX-*.md  # Interactive visual lessons rendered in the dashboard's Labs tab
-    GLOSSARY.md     # Searchable plain-English jargon decoder
+    GLOSSARY.md     # Searchable plain-English jargon decoder (also drives inline hover tooltips)
   dashboard/
-    server.ts       # Single Bun server: /api/runs, /api/gpu (VRAM+RAM), /api/docs, /api/stream (SSE)
+    server.ts       # Single Bun server: /api/runs, /api/gpu, /api/docs, /api/jobs, /api/stream (SSE)
     src/
       components/
-        DocsViewer.tsx     # Markdown + Mermaid + inline widget renderer
+        DocsViewer.tsx     # Markdown + Mermaid + inline widgets, runnable cards, and glossary tooltips
+        LessonRunner.tsx   # Allowlisted local script runner cards embedded in lessons
         LessonWidgets.tsx  # Registry of interactive 60fps React/SVG lesson widgets
+        NewRunModal.tsx    # Launch custom training runs and ablations from the Runs sidebar
         MetricChart.tsx    # Synchronized crosshair multi-run overlay charts
         RolloutViewer.tsx  # Split-pane generation & multi-turn RLVR (-100 masked) inspector
         LogViewer.tsx      # Filterable monospace train.log stream
         ConfigDiff.tsx     # Side-by-side ablation hyperparameter diff
-  NOTES.md          # User's running experiment & hardware notebook (also shown in Labs tab)
+  NOTES.md          # User's running experiment & hardware notebook + curriculum roadmap (also shown in Labs tab)
 ```
 
 ### Extending StepZero
-- **Logging a new run from any PyTorch script:** Use `from lab import Monitor` (`with Monitor(name, config=..., run_type="pretrain"|"sft"|"dpo"|"rlvr") as mon:`). It writes `run.json`, `config.json`, `metrics.jsonl`, `samples.jsonl`, and `train.log` inside `runs/<run_id>/`. The dashboard picks it up live over SSE—zero UI changes needed.
+- **Logging a new run from any PyTorch script:** Use `from lab import Monitor` (`with Monitor(name, config=..., run_type="pretrain"|"sft"|"dpo"|"ppo"|"rlvr") as mon:`). It writes `run.json`, `config.json`, `metrics.jsonl`, `samples.jsonl`, and `train.log` inside `runs/<run_id>/`. The dashboard picks it up live over SSE—zero UI changes needed.
 - **Adding a new lesson:** Create `docs/lesson-XX-topic.md`. It automatically appears in `/api/docs` and the **Labs** tab (sorted in lesson order).
 - **Adding a new interactive widget:** Add a memoized component to `dashboard/src/components/LessonWidgets.tsx`, register its key in `WIDGETS`, embed it in any lesson with a fenced ` ```widget ` block, and rebuild `dashboard/` (`bun run build`).
-- **Security hygiene:** Keep the dashboard API strictly read-only (`GET` only) and bind `HOST=127.0.0.1` locally or `HOST=<tailscale-ip>` on private remote workstations—never expose unauthenticated training tools to the public internet.
+- **Security hygiene:** The runner in `dashboard/server.ts` must only spawn allowlisted scripts in `scripts/` with validated typed arguments (never arbitrary shell commands), one job at a time, and respect `READ_ONLY=1`. Bind `HOST=127.0.0.1` locally or `HOST=<tailscale-ip>` on private remote workstations—never expose unauthenticated training tools to the public internet.

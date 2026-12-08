@@ -312,6 +312,10 @@ async function getGpuCached(): Promise<GpuStatus> {
   return lastGpu;
 }
 
+function isTrackedRunJob(kind: JobKind): boolean {
+  return kind === "train_m1" || kind === "train_ppo";
+}
+
 function ensurePoller(): void {
   if (pollTimer) return;
   pollTimer = setInterval(async () => {
@@ -329,7 +333,7 @@ function ensurePoller(): void {
       if (fp !== lastFp) {
         lastFp = fp;
         const active = getActiveJob();
-        if (active && active.record.kind === "train_m1" && !active.record.runId) {
+        if (active && isTrackedRunJob(active.record.kind) && !active.record.runId) {
           detectJobRunId(active);
           notifyJobSubscribers(true);
         }
@@ -386,7 +390,7 @@ function appendJobLine(job: ManagedJob, line: string): void {
   if (job.record.output.length > MAX_OUTPUT_LINES) {
     job.record.output.splice(0, job.record.output.length - MAX_OUTPUT_LINES);
   }
-  if (job.record.kind === "train_m1" && !job.record.runId) {
+  if (isTrackedRunJob(job.record.kind) && !job.record.runId) {
     detectJobRunId(job);
   }
   notifyJobSubscribers(false);
@@ -417,7 +421,7 @@ async function pumpStream(stream: ReadableStream<Uint8Array>, job: ManagedJob): 
 }
 
 const SIMPLE_SCRIPTS: Record<
-  Exclude<JobKind, "train_m1">,
+  Exclude<JobKind, "train_m1" | "train_ppo">,
   { script: string; label: string; usesPreset: boolean }
 > = {
   verify_model: { script: "scripts/verify_model.py", label: "Verify model", usesPreset: true },
@@ -440,7 +444,7 @@ function buildJobSpec(body: Record<string, unknown>): {
 } {
   const kind = body.kind as JobKind;
   if (kind in SIMPLE_SCRIPTS) {
-    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1">];
+    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1" | "train_ppo">];
     const preset = info.usesPreset ? requirePreset(body.preset, "small") : null;
     const argv = preset ? [info.script, "--preset", preset] : [info.script];
     return {
@@ -449,6 +453,53 @@ function buildJobSpec(body: Record<string, unknown>): {
       command: `PYTHONPATH=. python ${argv.join(" ")}`,
       label: preset ? `${info.label} (${preset})` : info.label,
       runName: null,
+    };
+  }
+
+  if (kind === "train_ppo") {
+    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m3-ppo-cartpole";
+    if (!RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    const updates = Number(body.updates ?? 80);
+    if (!Number.isInteger(updates) || updates < 10 || updates > 500) {
+      throw new Error("Updates must be an integer between 10 and 500");
+    }
+    const argv = ["scripts/train_ppo.py", "--name", runName, "--updates", String(updates)];
+    if (body.clip_eps !== undefined && body.clip_eps !== null && body.clip_eps !== "") {
+      const eps = Number(body.clip_eps);
+      if (!Number.isFinite(eps) || eps < 0.01 || eps > 20.0) {
+        throw new Error("clip_eps must be between 0.01 and 20.0");
+      }
+      argv.push("--clip-eps", String(eps));
+    }
+    if (body.ent_coef !== undefined && body.ent_coef !== null && body.ent_coef !== "") {
+      const ent = Number(body.ent_coef);
+      if (!Number.isFinite(ent) || ent < 0 || ent > 0.5) {
+        throw new Error("ent_coef must be between 0 and 0.5");
+      }
+      argv.push("--ent-coef", String(ent));
+    }
+    if (body.gae_lambda !== undefined && body.gae_lambda !== null && body.gae_lambda !== "") {
+      const lam = Number(body.gae_lambda);
+      if (!Number.isFinite(lam) || lam < 0 || lam > 1.0) {
+        throw new Error("gae_lambda must be between 0 and 1.0");
+      }
+      argv.push("--gae-lambda", String(lam));
+    }
+    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
+      const lr = Number(body.lr);
+      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
+        throw new Error("Learning rate must be between 1e-5 and 0.05");
+      }
+      argv.push("--lr", String(lr));
+    }
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `PPO ${runName}`,
+      runName,
     };
   }
 
@@ -590,7 +641,7 @@ function startJob(body: Record<string, unknown>): JobRecord {
   Promise.all([pumpStream(proc.stdout, managed), pumpStream(proc.stderr, managed)])
     .then(() => proc.exited)
     .then((code) => {
-      if (managed.record.kind === "train_m1" && !managed.record.runId) detectJobRunId(managed);
+      if (isTrackedRunJob(managed.record.kind) && !managed.record.runId) detectJobRunId(managed);
       managed.proc = null;
       managed.record.exitCode = code;
       managed.record.endedAt = new Date().toISOString();
