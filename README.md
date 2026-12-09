@@ -24,8 +24,11 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `lab/optim.py` | AdamW, and Muon for the 2-D weight matrices |
 | `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
 | `lab/rl.py` | Vectorized CartPole physics + CleanRL-style ActorCritic, GAE, and PPO from scratch |
+| `lab/post_train.py` | Byte chat tokenizer with `-100` masking, `LoRALinear` (apply & merge), and `dpo_loss` |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
 | `scripts/train_ppo.py` | Fast PPO training and clipping/entropy ablations logging live into the dashboard |
+| `scripts/train_sft.py` | Multi-turn tool-use SFT with masked (`-100`) vs unmasked ablation |
+| `scripts/train_dpo.py` | LoRA vs full-weight DPO and `β` KL-regularization ablations |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
@@ -110,9 +113,10 @@ Each run writes `run.json`, `config.json`, `metrics.jsonl`, `samples.jsonl`, and
 ## Lessons
 
 Lessons open in the dashboard's Labs tab with in-browser diagrams and plots alongside
-runnable experiment cards. You can launch built-in scripts directly from the lesson cards
-or the **+ New** button in the Runs sidebar, or run the same commands from your terminal
-or coding agent. Everything streams into Metrics, Rollouts, and Logs.
+runnable experiment cards. Every card includes a **Show code** button to inspect the exact
+Python script and `lab/` module behind it before you click **Run** (or launch from the
+**+ New** button, your terminal, or a coding agent). Everything streams into Metrics,
+Rollouts, and Logs.
 
 ![Lesson 04 in the Labs tab: an interactive KV-cache plot above a runnable benchmark card](./assets/labs-preview.png)
 
@@ -137,11 +141,15 @@ Available now:
   RoPE, static `MLACache`, and a GQA vs MLA ablation.
 - **09 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
   zero-dependency vectorized CartPole environment with clipping and entropy ablations.
+- **10 · SFT and `−100` loss masking.** Multi-turn chat templates, masking prompt and
+  tool-output tokens, and a masked vs unmasked SFT ablation with live Rollouts.
+- **11 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
+  weight merging, preference pairs, and LoRA vs full fine-tune and `β` KL-drift ablations.
 
 Coming next:
-- **Post-training, alignment, and model safety:** SFT (`-100` masking), LoRA, DPO, RL with
-  verifiable rewards (GRPO), and alignment failure modes (reward hacking, KL drift,
-  sycophancy, refusal/tool-boundary safety, and activation probing).
+- **Post-training, alignment, and model safety (continued):** RL with verifiable rewards
+  (GRPO) and alignment failure modes (reward hacking, KL drift, sycophancy,
+  refusal/tool-boundary safety, and activation probing).
 - **Frontier upgrades and scaling:** multi-stream residuals (`mHC`), interleaved local and
   global attention, looped Transformers (recurrent depth), multi-token prediction (MTP)
   and speculative decoding, aux-loss-free MoE / `MuonH`, bits-per-byte (BPB) eval, and
@@ -189,6 +197,15 @@ StepZero takes its approach from Sebastian Raschka's
 [nanochat](https://github.com/karpathy/nanochat). nanochat is a compact reference for
 running the whole pipeline. StepZero moves slower and explains more, and it's built
 around lessons and a dashboard rather than the smallest possible codebase.
+
+The architecture and training topics in later milestones also draw heavily on open
+engineering write-ups and technical reports that brought these techniques into modern
+practice—including DeepSeek's V2/V3/R1 reports (MLA, sparse MoE, GRPO), Reflection AI's
+[Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2) (multi-stream
+residuals, interleaved local/global attention, `GLAD-MTP`, `MuonH`, aux-loss-free MoE),
+and Thinking Machines' [Inkling 2 Mini write-up](https://thinkingmachines.ai/news/inkling-2-mini/)
+(looped Transformers for deeper per-token reasoning, native low-bit training, and
+pruning/distillation).
 
 ## License
 

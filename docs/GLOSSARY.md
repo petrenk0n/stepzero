@@ -57,3 +57,10 @@ Plain-English definitions of every term and acronym we use in `StepZero`. Update
 - **PPO Clipping** — Clamping the policy probability ratio `r = π_new / π_old` inside `[1 − ε, 1 + ε]` so a single noisy rollout batch cannot push the policy too far and trigger collapse.
 - **Entropy Bonus** — Small positive reward for keeping policy entropy above zero during RL training, preventing premature collapse into repetitive deterministic behavior.
 - **KL Divergence** — Measures how far a new probability distribution (`π_new`) has drifted from a reference distribution (`π_old` or the frozen SFT checkpoint). Sharp spikes warn of policy instability or reward hacking.
+- **SFT (Supervised Fine-Tuning)** — Training a pretrained model on structured chat and tool-use demonstrations using standard next-token cross-entropy, with non-assistant tokens masked to `-100`.
+- **Chat Template** — Special role boundary tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool|>`, `<|end|>`) that format multi-turn conversations into a single token sequence so the model knows who is speaking and when to stop.
+- **LoRA (Low-Rank Adaptation)** — Parameter-efficient fine-tuning that freezes each base weight matrix `W` and trains a small low-rank update `(alpha / r) * (B @ A)` with `r << d`, then merges it back into `W` for zero inference overhead.
+- **DPO (Direct Preference Optimization)** — Preference alignment objective trained directly on `(prompt, chosen, rejected)` pairs using a frozen reference policy `π_ref`, avoiding a separate reward model and PPO loop.
+- **Reference Policy (`π_ref`)** — Frozen copy of the starting SFT model used during DPO or RL to anchor the trained policy `π_θ` and measure KL drift.
+- **Implicit Reward Margin** — In DPO, `β * ((log π_θ/π_ref chosen) − (log π_θ/π_ref rejected))`; positive margin means the trained policy prefers the chosen response over the rejected one relative to `π_ref`.
+- **KL Regularization (`β`)** — Scalar weight in DPO controlling how tightly `π_θ` stays anchored to `π_ref`. Higher `β` limits drift; very small `β` allows large probability swings and higher KL divergence.

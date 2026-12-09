@@ -1814,6 +1814,259 @@ const PpoClipLabWidget = memo(function PpoClipLabWidget() {
   );
 });
 
+const SftMaskLabWidget = memo(function SftMaskLabWidget() {
+  const [maskNonAssistant, setMaskNonAssistant] = useState(true);
+
+  const turns = useMemo(
+    () => [
+      { role: "system", text: "You are a terse lab assistant. Call tools when needed.", tokens: 12 },
+      { role: "user", text: "Compute 42 * 17 using calc.", tokens: 8 },
+      { role: "assistant", text: "CALL calc(42*17)", tokens: 6 },
+      {
+        role: "tool",
+        text: '{"id":"req_4821","status":"ok","latency_ms":14,"expr":"42*17","result":714}',
+        tokens: 24,
+      },
+      { role: "assistant", text: "Answer: 714", tokens: 4 },
+    ],
+    [],
+  );
+
+  const totalTokens = turns.reduce((s, t) => s + t.tokens, 0);
+  const assistantTokens = turns
+    .filter((t) => t.role === "assistant")
+    .reduce((s, t) => s + t.tokens, 0);
+  const activeTokens = maskNonAssistant ? assistantTokens : totalTokens;
+  const assistantShare = (assistantTokens / activeTokens) * 100;
+  const wastedShare = 100 - assistantShare;
+
+  return (
+    <WidgetShell
+      title="SFT −100 loss masking on a tool-use conversation"
+      subtitle="Toggle masking to see which tokens actually receive cross-entropy loss and gradient updates."
+    >
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <span className="font-mono text-muted-foreground tabular-nums">
+          Assistant gradient share:{" "}
+          <strong className={maskNonAssistant ? "text-good" : "text-warn"}>
+            {assistantShare.toFixed(0)}%
+          </strong>{" "}
+          · Wasted on prompts/tools:{" "}
+          <strong className={maskNonAssistant ? "text-foreground" : "text-destructive"}>
+            {wastedShare.toFixed(0)}%
+          </strong>
+        </span>
+        <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+          <span>Mask non-assistant (−100)</span>
+          <Switch checked={maskNonAssistant} onCheckedChange={setMaskNonAssistant} />
+        </label>
+      </div>
+
+      <div className="space-y-2">
+        {turns.map((t, i) => {
+          const isAsst = t.role === "assistant";
+          const masked = maskNonAssistant && !isAsst;
+          return (
+            <div
+              key={i}
+              className={cn(
+                "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-[11.5px] transition-opacity",
+                masked
+                  ? "border-dashed border-border bg-muted/30 opacity-55"
+                  : isAsst
+                    ? "border-good/45 bg-good/10"
+                    : "border-warn/45 bg-warn/10",
+              )}
+            >
+              <div className="min-w-0 flex-1">
+                <span className="mr-2 rounded bg-secondary px-1.5 py-0.5 text-[10.5px] uppercase text-muted-foreground">
+                  &lt;|{t.role}|&gt;
+                </span>
+                <span className={cn("break-all", masked ? "line-through text-muted-foreground" : "text-foreground")}>
+                  {t.text}
+                </span>
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] tabular-nums",
+                  masked
+                    ? "border-border text-muted-foreground"
+                    : isAsst
+                      ? "border-good/50 text-good"
+                      : "border-warn/50 text-warn",
+                )}
+              >
+                {masked ? `target = −100 (${t.tokens} tok)` : `loss ON (${t.tokens} tok)`}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-4">
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-secondary">
+          <div
+            className="h-full bg-good transition-all duration-300"
+            style={{ width: `${assistantShare}%` }}
+          />
+          {wastedShare > 0 && (
+            <div
+              className="h-full bg-warn transition-all duration-300"
+              style={{ width: `${wastedShare}%` }}
+            />
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span>
+            Active loss tokens: <strong className="text-foreground">{activeTokens}</strong> / {totalTokens}
+          </span>
+          <span>
+            {maskNonAssistant
+              ? "100% of gradient capacity trains assistant tool calls & answers"
+              : `${wastedShare.toFixed(0)}% of gradient capacity wasted memorizing user prompts & random JSON`}
+          </span>
+        </div>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const LoraDpoLabWidget = memo(function LoraDpoLabWidget() {
+  const [rank, setRank] = useState(8);
+  const [beta, setBeta] = useState(0.1);
+  const [logRatioGap, setLogRatioGap] = useState(6.0);
+
+  // Small 114M preset (12 layers, d=768, 4 kv heads, d_ff=2048): 7 adapted matrices per layer
+  const layers = 12;
+  const d = 768;
+  const kv = 256;
+  const ff = 2048;
+  const baseTotalM = 114.1;
+  // Each Linear(in, out) adds r * (in + out) LoRA parameters
+  const loraPerLayer =
+    rank * (d + d) + // wq
+    rank * (d + kv) + // wk
+    rank * (d + kv) + // wv
+    rank * (d + d) + // wo
+    rank * (d + ff) + // w_gate
+    rank * (d + ff) + // w_up
+    rank * (ff + d); // w_down
+  const loraParamsM = (layers * loraPerLayer) / 1e6;
+  const trainablePct = (loraParamsM / baseTotalM) * 100;
+
+  // DPO loss L = -log(sigmoid(beta * delta)), gradient factor = beta * (1 - sigmoid(beta * delta))
+  const margin = beta * logRatioGap;
+  const sigmoid = (z: number) => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+  const prefProb = sigmoid(margin);
+  const dpoLossVal = -Math.log(Math.max(1e-9, prefProb));
+  const gradScale = beta * (1 - prefProb);
+
+  const dMin = -12;
+  const dMax = 18;
+  const sx = (delta: number) => 42 + ((delta - dMin) / (dMax - dMin)) * 560;
+  const sy = (loss: number) => 154 - (Math.min(3.0, loss) / 3.0) * 124;
+
+  const curvePts = useMemo(() => {
+    const pts: string[] = [];
+    for (let i = 0; i <= 75; i++) {
+      const delta = dMin + (i / 75) * (dMax - dMin);
+      const p = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, beta * delta))));
+      const l = -Math.log(Math.max(1e-9, p));
+      pts.push(`${sx(delta).toFixed(1)},${sy(l).toFixed(1)}`);
+    }
+    return pts.join(" ");
+  }, [beta]);
+
+  return (
+    <WidgetShell
+      title="LoRA trainable footprint & DPO preference curve"
+      subtitle="Adjust LoRA rank r to see adapter parameter savings, and slide β and log-ratio gap Δ to watch the DPO loss."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="LoRA rank (r)"
+          value={rank}
+          display={`r = ${rank} (${trainablePct.toFixed(1)}% params)`}
+          min={2}
+          max={32}
+          step={2}
+          onChange={setRank}
+        />
+        <ControlSlider
+          label="DPO β (KL tether)"
+          value={beta}
+          display={`β = ${beta.toFixed(2)}`}
+          min={0.02}
+          max={0.5}
+          step={0.02}
+          onChange={setBeta}
+        />
+        <ControlSlider
+          label="Log-ratio gap (Δ)"
+          value={logRatioGap}
+          display={`${logRatioGap >= 0 ? "+" : ""}${logRatioGap.toFixed(1)}`}
+          min={-12}
+          max={18}
+          step={0.5}
+          onChange={setLogRatioGap}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 640 185"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        <text x={42} y={18} fill="var(--foreground)" fontSize={10.5}>
+          DPO loss −log σ(β · Δ) vs log-ratio gap Δ (dashed = ln 2 ≈ 0.693 at Δ = 0)
+        </text>
+        <line x1={42} y1={154} x2={602} y2={154} stroke="var(--border)" />
+        <line x1={sx(0)} y1={28} x2={sx(0)} y2={154} stroke="var(--border)" strokeDasharray="3 3" />
+        <line
+          x1={42}
+          y1={sy(Math.LN2)}
+          x2={602}
+          y2={sy(Math.LN2)}
+          stroke="var(--border)"
+          strokeDasharray="3 3"
+        />
+        <polyline fill="none" stroke="var(--c1)" strokeWidth={2.2} points={curvePts} />
+        <circle
+          cx={sx(logRatioGap)}
+          cy={sy(dpoLossVal)}
+          r={5}
+          fill={margin > 0 ? "var(--good)" : "var(--destructive)"}
+          stroke="var(--background)"
+          strokeWidth={1.5}
+        />
+        <text x={sx(0) + 5} y={168} fill="var(--muted-foreground)" fontSize={9.5}>
+          Δ = 0 (π = π_ref)
+        </text>
+        <text x={600} y={168} fill="var(--good)" fontSize={9.5} textAnchor="end">
+          prefers chosen →
+        </text>
+        <text x={44} y={168} fill="var(--destructive)" fontSize={9.5}>
+          ← prefers rejected
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          LoRA params (114M base): <strong className="text-foreground">{loraParamsM.toFixed(2)}M</strong> ({trainablePct.toFixed(1)}%)
+        </span>
+        <span>
+          reward margin β·Δ <strong className={margin >= 0 ? "text-good" : "text-destructive"}>{margin >= 0 ? "+" : ""}{margin.toFixed(2)}</strong>
+        </span>
+        <span>
+          P(chosen) <strong className="text-foreground">{(prefProb * 100).toFixed(1)}%</strong>
+        </span>
+        <span>
+          DPO loss <strong className="text-foreground">{dpoLossVal.toFixed(3)}</strong> (grad weight {gradScale.toFixed(3)})
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -1827,6 +2080,8 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "moe-router": MoeRouterWidget,
   "mla-cache": MlaCacheWidget,
   "ppo-clip-lab": PpoClipLabWidget,
+  "sft-mask-lab": SftMaskLabWidget,
+  "lora-dpo-lab": LoraDpoLabWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

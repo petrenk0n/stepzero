@@ -12,6 +12,7 @@ import type {
   RunMeta,
   RunSummary,
   SampleEntry,
+  SourceFileEntry,
 } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -313,7 +314,7 @@ async function getGpuCached(): Promise<GpuStatus> {
 }
 
 function isTrackedRunJob(kind: JobKind): boolean {
-  return kind === "train_m1" || kind === "train_ppo";
+  return kind === "train_m1" || kind === "train_ppo" || kind === "train_sft" || kind === "train_dpo";
 }
 
 function ensurePoller(): void {
@@ -421,13 +422,36 @@ async function pumpStream(stream: ReadableStream<Uint8Array>, job: ManagedJob): 
 }
 
 const SIMPLE_SCRIPTS: Record<
-  Exclude<JobKind, "train_m1" | "train_ppo">,
+  Exclude<JobKind, "train_m1" | "train_ppo" | "train_sft" | "train_dpo">,
   { script: string; label: string; usesPreset: boolean }
 > = {
   verify_model: { script: "scripts/verify_model.py", label: "Verify model", usesPreset: true },
   bench_kv_cache: { script: "scripts/bench_kv_cache.py", label: "Benchmark KV cache", usesPreset: true },
   bench_gpu: { script: "scripts/bench_gpu.py", label: "Benchmark GPU", usesPreset: false },
 };
+
+const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
+  verify_model: ["scripts/verify_model.py", "lab/model.py"],
+  bench_gpu: ["scripts/bench_gpu.py"],
+  bench_kv_cache: ["scripts/bench_kv_cache.py", "lab/model.py"],
+  train_m1: ["scripts/train_m1.py", "lab/model.py", "lab/optim.py"],
+  train_ppo: ["scripts/train_ppo.py", "lab/rl.py"],
+  train_sft: ["scripts/train_sft.py", "lab/post_train.py"],
+  train_dpo: ["scripts/train_dpo.py", "lab/post_train.py"],
+};
+
+function loadSourcesForKind(kind: string): SourceFileEntry[] | null {
+  if (!(kind in SOURCE_FILES_BY_KIND)) return null;
+  const relPaths = SOURCE_FILES_BY_KIND[kind as JobKind];
+  const files: SourceFileEntry[] = [];
+  for (const rel of relPaths) {
+    const full = path.join(REPO_ROOT, rel);
+    if (!existsSync(full)) continue;
+    const content = readFileSync(full, "utf-8");
+    files.push({ path: rel, content, lines: content.split("\n").length });
+  }
+  return files;
+}
 
 function requirePreset(raw: unknown, fallback: string): string {
   const preset = typeof raw === "string" ? raw : fallback;
@@ -444,7 +468,7 @@ function buildJobSpec(body: Record<string, unknown>): {
 } {
   const kind = body.kind as JobKind;
   if (kind in SIMPLE_SCRIPTS) {
-    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1" | "train_ppo">];
+    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1" | "train_ppo" | "train_sft" | "train_dpo">];
     const preset = info.usesPreset ? requirePreset(body.preset, "small") : null;
     const argv = preset ? [info.script, "--preset", preset] : [info.script];
     return {
@@ -499,6 +523,73 @@ function buildJobSpec(body: Record<string, unknown>): {
       argv,
       command: `PYTHONPATH=. python ${argv.join(" ")}`,
       label: `PPO ${runName}`,
+      runName,
+    };
+  }
+
+  if (kind === "train_sft") {
+    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m4-sft-masked";
+    if (!RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    const steps = Number(body.steps ?? 280);
+    if (!Number.isInteger(steps) || steps < 10 || steps > 1000) {
+      throw new Error("Steps must be an integer between 10 and 1000");
+    }
+    const argv = ["scripts/train_sft.py", "--name", runName, "--steps", String(steps)];
+    if (body.mask_prompt === false) argv.push("--no-mask-prompt");
+    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
+      const lr = Number(body.lr);
+      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
+        throw new Error("Learning rate must be between 1e-5 and 0.05");
+      }
+      argv.push("--lr", String(lr));
+    }
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `SFT ${runName}`,
+      runName,
+    };
+  }
+
+  if (kind === "train_dpo") {
+    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m4-dpo-lora-r8";
+    if (!RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    const steps = Number(body.steps ?? 120);
+    if (!Number.isInteger(steps) || steps < 10 || steps > 1000) {
+      throw new Error("Steps must be an integer between 10 and 1000");
+    }
+    const argv = ["scripts/train_dpo.py", "--name", runName, "--steps", String(steps)];
+    if (body.lora_rank !== undefined && body.lora_rank !== null && body.lora_rank !== "") {
+      const rank = Number(body.lora_rank);
+      if (!Number.isInteger(rank) || rank < 0 || rank > 64) {
+        throw new Error("lora_rank must be an integer between 0 and 64");
+      }
+      argv.push("--lora-rank", String(rank));
+    }
+    if (body.beta !== undefined && body.beta !== null && body.beta !== "") {
+      const beta = Number(body.beta);
+      if (!Number.isFinite(beta) || beta < 0.001 || beta > 2.0) {
+        throw new Error("beta must be between 0.001 and 2.0");
+      }
+      argv.push("--beta", String(beta));
+    }
+    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
+      const lr = Number(body.lr);
+      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
+        throw new Error("Learning rate must be between 1e-5 and 0.05");
+      }
+      argv.push("--lr", String(lr));
+    }
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `DPO ${runName}`,
       runName,
     };
   }
@@ -734,6 +825,13 @@ Bun.serve({
 
     if (url.pathname === "/api/docs") {
       return json({ docs: loadDocs() });
+    }
+
+    if (url.pathname === "/api/source" && req.method === "GET") {
+      const kind = url.searchParams.get("kind") ?? "";
+      const files = loadSourcesForKind(kind);
+      if (!files) return json({ error: "Unknown script kind" }, 404);
+      return json({ files });
     }
 
     if (url.pathname === "/api/jobs" && req.method === "GET") {

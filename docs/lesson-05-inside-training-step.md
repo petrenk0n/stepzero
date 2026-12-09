@@ -1,6 +1,6 @@
 # Lesson 05: Inside one training step
 
-**Time:** ~12 min · **Files:** `scripts/train_m1.py` (`autocast_ctx`, `main`), `scripts/bench_gpu.py`
+**Files:** `scripts/train_m1.py` (`autocast_ctx`, `main`), `scripts/bench_gpu.py`
 
 A training step looks like five lines of Python, but four systems tricks under the hood decide whether it runs at `15%` or `50%` of your GPU's speed—and whether it fits in VRAM at all: **BF16 mixed precision**, **gradient accumulation**, **activation memory budgeting**, and **`torch.compile`**.
 

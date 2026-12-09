@@ -31,15 +31,19 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 05) a
 - [ ] **Lesson 09 (`No PPO clipping`):** `--clip-eps 10.0 --lr 0.002` — observe KL spikes and instability without trust-region clipping
 - [ ] **Lesson 09 (`Zero entropy bonus`):** `--ent-coef 0.0` — watch policy entropy drop earlier during training
 
-## Planned roadmap (upcoming milestones)
+## Milestone 4: Post-training, alignment, and model safety
 
-### Milestone 4: Post-training, alignment, and model safety
-- [ ] **Lesson 10 · SFT and `-100` loss masking:** chat templates, masking prompt & tool-output tokens, masked vs unmasked SFT ablation
-- [ ] **Lesson 11 · LoRA from scratch and DPO:** low-rank adapters (`W + B @ A`), preference pairs (chosen vs rejected), `β` KL control
+- [ ] **Lesson 10 (`SFT masked vs unmasked`):** `scripts/train_sft.py` with default `-100` masking vs `--no-mask-prompt` — compare assistant-only `val_loss`, exact-match `pass_at_1`, and masked Rollouts
+- [ ] **Lesson 11 (`LoRA vs Full-FT DPO`):** `scripts/train_dpo.py --lora-rank 8` vs `--lora-rank 0` — compare `reward_margin`, `pass_at_1`, and trainable parameter count
+- [ ] **Lesson 11 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `kl` drift when the reference tether weakens
+
+## Planned roadmap (upcoming lessons)
+
+### Milestone 4 (continued): RLVR and model safety
 - [ ] **Lesson 12 · RLVR and GRPO:** group-relative advantages (no value head), deterministic verifiers, multi-turn tool rollouts
 - [ ] **Lesson 13 · Model safety, reward hacking, and alignment failures:** reward hacking / specification gaming, KL drift & sycophancy, refusal vs helpfulness tradeoffs, prompt-injection / tool-output boundaries, and basic activation probing
 
 ### Milestone 5: Frontier upgrades and multi-GPU scaling
-- [ ] **Lesson 14 · Modern residual, attention, and loop hybrids:** multi-stream residuals (pinned-norm / `mHC`, as in Beam 2), interleaved local (sliding-window) + global attention, and **Looped Transformers** (weight-tied recurrent depth for latent test-time compute)
-- [ ] **Lesson 15 · Multi-Token Prediction (MTP), `MuonH`, aux-loss-free MoE, and BPB:** MTP heads & speculative decoding (`GLAD-MTP` / DeepSeek MTP), weight-norm-constrained Muon (`MuonH`), dynamic router bias without `aux_loss`, and tokenizer-independent Bits-per-Byte (`BPB`) evaluation
+- [ ] **Lesson 14 · Modern residual, attention, and loop hybrids:** multi-stream residuals (`mHC`, as detailed in [Reflection AI's Beam 2 write-up](https://reflection.ai/blog/pretraining-beam2)), interleaved local (sliding-window) + global attention, and **Looped Transformers** (weight-tied recurrent depth, as used in [Thinking Machines' Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/))
+- [ ] **Lesson 15 · Multi-Token Prediction (MTP), `MuonH`, aux-loss-free MoE, and BPB:** MTP heads & speculative decoding (`GLAD-MTP` / DeepSeek MTP), weight-norm-constrained Muon (`MuonH`), dynamic router bias without `aux_loss`, native low-bit training notes (`NVFP4`/`MXFP8`), and tokenizer-independent Bits-per-Byte (`BPB`) evaluation
 - [ ] **Lesson 16 · Multi-GPU scaling:** DDP vs FSDP2 (weight, gradient, and optimizer sharding)

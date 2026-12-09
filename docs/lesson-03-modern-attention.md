@@ -1,6 +1,6 @@
 # Lesson 03: Modern attention
 
-**Time:** ~12 min · **Files:** `lab/model.py` (`precompute_rope`, `apply_rope`, `GroupedQueryAttention`)
+**Files:** `lab/model.py` (`precompute_rope`, `apply_rope`, `GroupedQueryAttention`)
 
 Attention is the only place in a Transformer where tokens talk to each other—MLPs process each token completely independently. Every modern decoder-only LLM (Llama, Qwen, Gemma, Mistral, DeepSeek) combines three upgrades over the 2017 attention block: **RoPE**, **Grouped-Query Attention (GQA)**, and **Flash SDPA**.
 

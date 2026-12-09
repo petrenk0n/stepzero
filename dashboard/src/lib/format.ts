@@ -34,6 +34,8 @@ export function formatMetric(n: number | null | undefined, key?: string): string
   if (key === "kl") return n.toFixed(4);
   if (key === "tok_per_sec") return `${formatCompact(n, 1)}/s`;
   if (key === "mfu") return `${n.toFixed(1)}%`;
+  if (key === "mask_frac") return `${(n * 100).toFixed(1)}%`;
+  if (key === "reward_margin") return `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
   if (key === "vram_gb") return `${n.toFixed(1)} GB`;
   if (key === "reward" || key === "pass_at_1") return n.toFixed(3);
   if (Math.abs(n) >= 1000) return formatCompact(n, 1);
@@ -162,6 +164,21 @@ export const KNOWN_CHARTS: ChartSpec[] = [
       "Fraction of token-expert assignments hitting the single busiest expert. Uniform routing across 8 experts sits near 0.125; values climbing toward 0.5+ signal expert collapse.",
     group: "objective",
     domain: [0, 1],
+  },
+  {
+    key: "mask_frac",
+    title: "Masked token share (−100)",
+    description:
+      "Fraction of non-assistant tokens (system, user, and tool output) masked to −100 during SFT so loss and gradients focus purely on assistant replies.",
+    group: "objective",
+    domain: [0, 1],
+  },
+  {
+    key: "reward_margin",
+    title: "DPO reward margin",
+    description:
+      "Implicit reward gap β · ((log π/π_ref chosen) − (log π/π_ref rejected)). Positive and rising means the policy prefers chosen answers over rejected ones.",
+    group: "rl",
   },
   {
     key: "reward",

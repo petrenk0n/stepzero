@@ -1,6 +1,6 @@
 # Lesson 07: Mixture-of-Experts (MoE)
 
-**Time:** ~12 min · **Files:** `lab/model.py` (`MoELayer`, `Transformer.active_params`), `scripts/train_m1.py`
+**Files:** `lab/model.py` (`MoELayer`, `Transformer.active_params`), `scripts/train_m1.py`
 
 In a dense Transformer, every token runs through **100% of the weights**—so doubling the model's knowledge doubles both training FLOPs and inference latency. **Mixture-of-Experts (MoE)** breaks that coupling: you replace each layer's single large SwiGLU MLP with `E` smaller expert MLPs and let a learned **router** pick only the top `k` experts for each token.
 

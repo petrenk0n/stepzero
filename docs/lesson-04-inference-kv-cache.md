@@ -1,6 +1,6 @@
 # Lesson 04: Inference and the KV cache
 
-**Time:** ~12 min · **Files:** `lab/model.py` (`KVCache`, `Transformer.generate`), `scripts/bench_kv_cache.py`
+**Files:** `lab/model.py` (`KVCache`, `Transformer.generate`), `scripts/bench_kv_cache.py`
 
 Training and inference run the exact same Transformer math, but their hardware bottlenecks are opposites. Understanding why generation splits into **prefill** and **decode**—and how `KVCache` works—explains why GQA exists, why long contexts slow down, and how sampling controls model output.
 

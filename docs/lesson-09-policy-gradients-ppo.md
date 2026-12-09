@@ -1,6 +1,6 @@
 # Lesson 09: Policy gradients and PPO
 
-**Time:** ~12 min · **Files:** `lab/rl.py` (`VectorCartPole`, `ActorCritic`, `compute_gae`, `ppo_update`), `scripts/train_ppo.py`
+**Files:** `lab/rl.py` (`VectorCartPole`, `ActorCritic`, `compute_gae`, `ppo_update`), `scripts/train_ppo.py`
 
 Every lesson so far trained models with **supervised learning**: we had exact ground-truth target tokens `y` and told the model *"make `p(y)` higher."* In **Reinforcement Learning (RL)**, nobody hands you the right answer—you only get a scalar **reward** telling you whether an entire trajectory succeeded or failed.
 

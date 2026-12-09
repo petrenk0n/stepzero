@@ -1,7 +1,17 @@
-import { AlertTriangle, ArrowUpRight, Check, Copy, Play, Square, Terminal } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  Code2,
+  Copy,
+  FileCode2,
+  Play,
+  Square,
+  Terminal,
+} from "lucide-react";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { MODEL_PRESETS, type ModelPresetId, presetVramWarning } from "@/lib/format";
-import type { JobKind, JobRecord, JobsSnapshot } from "@/lib/types";
+import type { JobKind, JobRecord, JobsSnapshot, SourceFileEntry } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
 export interface RunnerContextValue {
@@ -36,6 +46,27 @@ interface ParsedRunSpec {
   clip_eps?: number;
   ent_coef?: number;
   gae_lambda?: number;
+  mask_prompt?: boolean;
+  lora_rank?: number;
+  beta?: number;
+}
+
+const VALID_KINDS = new Set<JobKind>([
+  "verify_model",
+  "bench_gpu",
+  "bench_kv_cache",
+  "train_m1",
+  "train_ppo",
+  "train_sft",
+  "train_dpo",
+]);
+
+function usesModelPreset(kind: JobKind): boolean {
+  return kind === "verify_model" || kind === "bench_kv_cache" || kind === "train_m1";
+}
+
+function isTrackedKind(kind: JobKind): boolean {
+  return kind === "train_m1" || kind === "train_ppo" || kind === "train_sft" || kind === "train_dpo";
 }
 
 function parseRunBlock(raw: string): ParsedRunSpec | null {
@@ -50,15 +81,8 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
     map[key] = val;
   }
   const kind = map.kind as JobKind | undefined;
-  if (
-    kind !== "verify_model" &&
-    kind !== "bench_gpu" &&
-    kind !== "bench_kv_cache" &&
-    kind !== "train_m1" &&
-    kind !== "train_ppo"
-  ) {
-    return null;
-  }
+  if (!kind || !VALID_KINDS.has(kind)) return null;
+
   const spec: ParsedRunSpec = { kind };
   if (map.preset === "tiny" || map.preset === "small" || map.preset === "medium") {
     spec.preset = map.preset;
@@ -97,6 +121,14 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.gae_lambda !== undefined && Number.isFinite(Number(map.gae_lambda))) {
     spec.gae_lambda = Number(map.gae_lambda);
   }
+  if (map.mask_prompt === "false") spec.mask_prompt = false;
+  if (map.mask_prompt === "true") spec.mask_prompt = true;
+  if (map.lora_rank !== undefined && Number.isFinite(Number(map.lora_rank))) {
+    spec.lora_rank = Number(map.lora_rank);
+  }
+  if (map.beta !== undefined && Number.isFinite(Number(map.beta))) {
+    spec.beta = Number(map.beta);
+  }
   return spec;
 }
 
@@ -133,6 +165,27 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
     return parts.join(" ");
   }
+  if (spec.kind === "train_sft") {
+    const parts = [
+      "PYTHONPATH=. python scripts/train_sft.py",
+      `--name ${spec.name ?? "m4-sft-masked"}`,
+      `--steps ${spec.steps ?? 280}`,
+    ];
+    if (spec.mask_prompt === false) parts.push("--no-mask-prompt");
+    if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
+    return parts.join(" ");
+  }
+  if (spec.kind === "train_dpo") {
+    const parts = [
+      "PYTHONPATH=. python scripts/train_dpo.py",
+      `--name ${spec.name ?? "m4-dpo-lora-r8"}`,
+      `--steps ${spec.steps ?? 120}`,
+    ];
+    if (spec.lora_rank !== undefined) parts.push(`--lora-rank ${spec.lora_rank}`);
+    if (spec.beta !== undefined) parts.push(`--beta ${spec.beta}`);
+    if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
+    return parts.join(" ");
+  }
   const name = spec.name ?? `m1-${preset}-${spec.optim ?? "adamw"}`;
   const parts = [
     "PYTHONPATH=. python scripts/train_m1.py",
@@ -165,7 +218,198 @@ const SCRIPT_PATHS: Record<JobKind, string> = {
   bench_kv_cache: "scripts/bench_kv_cache.py",
   train_m1: "scripts/train_m1.py",
   train_ppo: "scripts/train_ppo.py",
+  train_sft: "scripts/train_sft.py",
+  train_dpo: "scripts/train_dpo.py",
 };
+
+const SOURCE_CACHE = new Map<JobKind, SourceFileEntry[]>();
+
+const PY_KEYWORDS = new Set([
+  "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+  "elif", "else", "except", "False", "finally", "for", "from", "if", "import", "in",
+  "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True",
+  "try", "while", "with", "yield",
+]);
+
+const PY_TOKEN_RE =
+  /(#.*$)|([fbr]?(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))|(@[A-Za-z_][A-Za-z0-9_.]*)|(\b\d+(?:_\d+)*(?:\.\d+)?(?:e[+-]?\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/gim;
+
+function highlightPythonLine(line: string): React.ReactNode {
+  if (!line) return " ";
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  let prevKeyword = "";
+  PY_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = PY_TOKEN_RE.exec(line)) !== null) {
+    if (match.index > last) parts.push(line.slice(last, match.index));
+    const [text, comment, str, decorator, num, ident] = match;
+    if (comment) {
+      parts.push(
+        <span key={match.index} className="text-muted-foreground/75 italic">
+          {text}
+        </span>,
+      );
+    } else if (str) {
+      parts.push(
+        <span key={match.index} className="text-good">
+          {text}
+        </span>,
+      );
+    } else if (decorator) {
+      parts.push(
+        <span key={match.index} className="text-warn">
+          {text}
+        </span>,
+      );
+    } else if (num) {
+      parts.push(
+        <span key={match.index} className="text-[var(--c4)]">
+          {text}
+        </span>,
+      );
+    } else if (ident) {
+      if (PY_KEYWORDS.has(ident)) {
+        parts.push(
+          <span key={match.index} className="font-medium text-link">
+            {text}
+          </span>,
+        );
+        prevKeyword = ident;
+      } else if (prevKeyword === "def" || prevKeyword === "class") {
+        parts.push(
+          <span key={match.index} className="font-semibold text-foreground">
+            {text}
+          </span>,
+        );
+        prevKeyword = "";
+      } else {
+        parts.push(text);
+        prevKeyword = "";
+      }
+    }
+    last = match.index + text.length;
+  }
+  if (last < line.length) parts.push(line.slice(last));
+  return parts;
+}
+
+const SourceInspector = memo(function SourceInspector({ kind }: { kind: JobKind }) {
+  const [files, setFiles] = useState<SourceFileEntry[] | null>(() => SOURCE_CACHE.get(kind) ?? null);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [loading, setLoading] = useState(!SOURCE_CACHE.has(kind));
+  const [err, setErr] = useState<string | null>(null);
+  const [copiedFile, setCopiedFile] = useState(false);
+
+  useEffect(() => {
+    const cached = SOURCE_CACHE.get(kind);
+    if (cached) {
+      setFiles(cached);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setErr(null);
+    fetch(`/api/source?kind=${encodeURIComponent(kind)}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Failed to load source (${res.status})`);
+        return (await res.json()) as { files: SourceFileEntry[] };
+      })
+      .then((data) => {
+        SOURCE_CACHE.set(kind, data.files);
+        if (!cancelled) {
+          setFiles(data.files);
+          setActiveIdx(0);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setErr(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind]);
+
+  const activeFile = files?.[activeIdx] ?? files?.[0] ?? null;
+  const lines = useMemo(() => (activeFile ? activeFile.content.split("\n") : []), [activeFile]);
+
+  const handleCopyFile = async () => {
+    if (!activeFile) return;
+    const ok = await copyText(activeFile.content);
+    if (!ok) return;
+    setCopiedFile(true);
+    window.setTimeout(() => setCopiedFile(false), 1500);
+  };
+
+  return (
+    <div className="border-t border-border bg-card/55">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {files?.map((f, idx) => (
+            <button
+              key={f.path}
+              type="button"
+              onClick={() => setActiveIdx(idx)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-mono text-[11.5px] transition-colors",
+                idx === activeIdx
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <FileCode2 className="h-3 w-3 opacity-75" />
+              <span>{f.path}</span>
+            </button>
+          ))}
+        </div>
+
+        {activeFile && (
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {activeFile.lines} lines
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyFile}
+              className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {copiedFile ? <Check className="h-3 w-3 text-good" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedFile ? "Copied" : "Copy file"}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="px-4 py-6 font-mono text-[12px] text-muted-foreground">
+          Loading source…
+        </div>
+      ) : err ? (
+        <div className="px-4 py-4 font-mono text-[12px] text-destructive">{err}</div>
+      ) : activeFile ? (
+        <div className="max-h-[420px] overflow-auto px-3 py-3 font-mono text-[12px] leading-5">
+          <table className="w-full border-collapse">
+            <tbody>
+              {lines.map((line, i) => (
+                <tr key={i} className="hover:bg-secondary/35">
+                  <td className="w-10 select-none pr-3 text-right align-top text-[11px] text-muted-foreground/55 tabular-nums">
+                    {i + 1}
+                  </td>
+                  <td className="whitespace-pre text-foreground/90">{highlightPythonLine(line)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
 export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string }) {
   const ctx = useContext(RunnerContext);
@@ -178,6 +422,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showCode, setShowCode] = useState(false);
   const outputRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -228,13 +473,26 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
     setSubmitting(true);
     try {
       const payload: Record<string, unknown> = { kind: spec.kind };
-      if (spec.kind !== "bench_gpu" && spec.kind !== "train_ppo") payload.preset = preset;
+      if (usesModelPreset(spec.kind)) payload.preset = preset;
       if (spec.kind === "train_ppo") {
         if (spec.name) payload.name = spec.name;
         if (spec.updates !== undefined) payload.updates = spec.updates;
         if (spec.clip_eps !== undefined) payload.clip_eps = spec.clip_eps;
         if (spec.ent_coef !== undefined) payload.ent_coef = spec.ent_coef;
         if (spec.gae_lambda !== undefined) payload.gae_lambda = spec.gae_lambda;
+        if (spec.lr !== undefined) payload.lr = spec.lr;
+      }
+      if (spec.kind === "train_sft") {
+        if (spec.name) payload.name = spec.name;
+        if (spec.steps !== undefined) payload.steps = spec.steps;
+        if (spec.mask_prompt !== undefined) payload.mask_prompt = spec.mask_prompt;
+        if (spec.lr !== undefined) payload.lr = spec.lr;
+      }
+      if (spec.kind === "train_dpo") {
+        if (spec.name) payload.name = spec.name;
+        if (spec.steps !== undefined) payload.steps = spec.steps;
+        if (spec.lora_rank !== undefined) payload.lora_rank = spec.lora_rank;
+        if (spec.beta !== undefined) payload.beta = spec.beta;
         if (spec.lr !== undefined) payload.lr = spec.lr;
       }
       if (spec.kind === "train_m1") {
@@ -287,6 +545,21 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowCode((v) => !v)}
+            aria-expanded={showCode}
+            className={cn(
+              "inline-flex h-7 items-center gap-1 rounded-md border px-2.5 font-mono text-[11.5px] transition-colors",
+              showCode
+                ? "border-input bg-secondary text-foreground"
+                : "border-border bg-background text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Code2 className="h-3 w-3" />
+            <span>{showCode ? "Hide code" : "Show code"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleCopy}
             className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
           >
@@ -319,7 +592,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         </div>
       </div>
 
-      {spec.kind !== "bench_gpu" && spec.kind !== "train_ppo" && (
+      {usesModelPreset(spec.kind) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2 text-[12px]">
           <span className="text-muted-foreground">
             Model preset
@@ -365,6 +638,8 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         {command}
       </pre>
 
+      {showCode && <SourceInspector kind={spec.kind} />}
+
       {error && (
         <div className="border-t border-destructive/30 bg-destructive/10 px-4 py-2.5 text-[12.5px] text-destructive">
           {error}
@@ -405,7 +680,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             ) : (
-              (job.kind === "train_m1" || job.kind === "train_ppo") &&
+              isTrackedKind(job.kind) &&
               job.status === "running" && (
                 <span className="font-mono text-[11.5px] text-muted-foreground">
                   Initializing run…

@@ -83,8 +83,21 @@ export interface DocEntry {
   updatedAt: string;
 }
 
-export type JobKind = "verify_model" | "bench_gpu" | "bench_kv_cache" | "train_m1" | "train_ppo";
+export type JobKind =
+  | "verify_model"
+  | "bench_gpu"
+  | "bench_kv_cache"
+  | "train_m1"
+  | "train_ppo"
+  | "train_sft"
+  | "train_dpo";
 export type JobStatus = "running" | "completed" | "failed" | "stopped";
+
+export interface SourceFileEntry {
+  path: string;
+  content: string;
+  lines: number;
+}
 
 export interface JobRecord {
   id: string;

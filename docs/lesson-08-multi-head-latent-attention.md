@@ -1,6 +1,6 @@
 # Lesson 08: Multi-Head Latent Attention (MLA)
 
-**Time:** ~12 min · **Files:** `lab/model.py` (`MultiHeadLatentAttention`, `MLACache`), `scripts/train_m1.py`
+**Files:** `lab/model.py` (`MultiHeadLatentAttention`, `MLACache`), `scripts/train_m1.py`
 
 In Lesson 03, Grouped-Query Attention (GQA) shrank the inference KV cache by sharing fewer Key/Value heads across Query heads (`3×` smaller than MHA in our model). **Multi-Head Latent Attention (MLA)**—introduced in DeepSeek-V2 and DeepSeek-V3—pushes KV-cache compression much further by caching a single **low-rank compressed latent vector** per token instead of separate per-head `K` and `V` tensors.
 

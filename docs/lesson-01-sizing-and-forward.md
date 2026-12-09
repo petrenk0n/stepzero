@@ -1,6 +1,6 @@
 # Lesson 01: Sizing a model and the forward pass
 
-**Time:** ~10 min · **Files:** `lab/model.py` (`ModelConfig`, `Transformer.forward`)
+**Files:** `lab/model.py` (`ModelConfig`, `Transformer.forward`)
 
 ---
 

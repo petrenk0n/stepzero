@@ -1,6 +1,6 @@
 # Lesson 06: Optimizers and learning-rate schedules
 
-**Time:** ~12 min · **Files:** `lab/optim.py` (`zeropower_via_newtonschulz5`, `Muon`, `build_optimizers`), `scripts/train_m1.py` (`get_lr_mult`)
+**Files:** `lab/optim.py` (`zeropower_via_newtonschulz5`, `Muon`, `build_optimizers`), `scripts/train_m1.py` (`get_lr_mult`)
 
 Once backpropagation fills `.grad` on all 114M weights, the **optimizer** decides how to turn those gradients into weight updates, and the **learning-rate schedule** decides how large those steps are over the course of a run. Swapping from `AdamW` to `Muon` is one of the highest-leverage changes in modern small-to-medium LLM pretraining.
 

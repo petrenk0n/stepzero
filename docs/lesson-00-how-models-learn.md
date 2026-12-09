@@ -1,6 +1,6 @@
 # Lesson 00: How a model learns
 
-**Time:** ~10 min · **Files:** `scripts/train_m1.py`
+**Files:** `scripts/train_m1.py`
 
 No assumed ML background. The plots on this page run in your browser to build intuition. The experiment block at the bottom executes `scripts/train_m1.py` directly on this machine—or you can copy the command into your terminal or coding agent—and streams results live into **Metrics**, **Rollouts**, and **Logs**.
 

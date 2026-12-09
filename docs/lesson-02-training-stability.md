@@ -1,6 +1,6 @@
 # Lesson 02: Training stability
 
-**Time:** ~12 min · **Files:** `lab/model.py` (`RMSNorm`, `GroupedQueryAttention`, `TransformerBlock`, `Transformer.__init__`)
+**Files:** `lab/model.py` (`RMSNorm`, `GroupedQueryAttention`, `TransformerBlock`, `Transformer.__init__`)
 
 Deep Transformers fail silently before they fail loudly. By the time your loss curve turns into `NaN`, activation scales and attention logits have usually been drifting for hundreds of steps. This lesson walks through the three mechanisms in `lab/model.py` that keep training stable at high learning rates.
 
