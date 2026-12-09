@@ -16,7 +16,7 @@ import type {
 } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT ?? 8080);
-const HOST = process.env.HOST ?? "0.0.0.0";
+const HOST = process.env.HOST ?? "127.0.0.1";
 const READ_ONLY = process.env.READ_ONLY === "1" || process.env.READ_ONLY === "true";
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const RUNS_DIR = path.resolve(process.env.RUNS_DIR ?? path.join(REPO_ROOT, "runs"));
@@ -81,7 +81,8 @@ function loadRunDetail(id: string): RunDetail | null {
   const logs = existsSync(logPath)
     ? readFileSync(logPath, "utf-8").split("\n").filter(Boolean).slice(-500)
     : [];
-  return { meta, config, metrics, samples, logs };
+  const hasModel = existsSync(path.join(dir, "model.pt"));
+  return { meta, config, metrics, samples, logs, hasModel };
 }
 
 function loadRunSummaries(): RunSummary[] {
@@ -770,16 +771,125 @@ function stopJob(id: string): JobRecord | null {
   return managed.record;
 }
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-};
+const ALLOWED_HOSTS = new Set<string>(["localhost", "127.0.0.1", "::1"]);
+if (HOST && HOST !== "0.0.0.0" && HOST !== "::") {
+  ALLOWED_HOSTS.add(HOST.toLowerCase());
+}
+
+function extractHostname(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : "";
+  }
+  const colon = trimmed.indexOf(":");
+  return colon === -1 ? trimmed : trimmed.slice(0, colon);
+}
+
+function isAllowedHost(req: Request): boolean {
+  const host = req.headers.get("host");
+  if (!host) return false;
+  return ALLOWED_HOSTS.has(extractHostname(host));
+}
+
+function isAllowedMutation(req: Request, url: URL): boolean {
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return false;
+  }
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      const reqHost = req.headers.get("host") ?? url.host;
+      if (originHost !== reqHost) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let generating = false;
+
+// Runs scripts/generate.py against a run's saved model.pt. One request at a time, and never
+// while a training job holds the GPU.
+async function generateFromRun(body: Record<string, unknown>): Promise<unknown> {
+  const runId = typeof body.runId === "string" ? body.runId : "";
+  if (!runId || path.basename(runId) !== runId || runId === "." || runId === "..") {
+    throw new HttpError(400, "Invalid run id");
+  }
+  const runDir = path.resolve(RUNS_DIR, runId);
+  if (!existsSync(path.join(runDir, "model.pt"))) {
+    throw new HttpError(404, "This run has no saved model");
+  }
+  const prompt = typeof body.prompt === "string" ? body.prompt : "";
+  if (!prompt.trim() || prompt.length > 2000) {
+    throw new HttpError(400, "Prompt must be 1-2000 characters");
+  }
+  const num = (key: string, fallback: number, min: number, max: number): number => {
+    const v = body[key] === undefined ? fallback : Number(body[key]);
+    if (!Number.isFinite(v) || v < min || v > max) {
+      throw new HttpError(400, `${key} must be between ${min} and ${max}`);
+    }
+    return v;
+  };
+  const maxNewTokens = Math.round(num("maxNewTokens", 120, 1, 400));
+  const temperature = num("temperature", 0.8, 0, 2);
+  const topP = num("topP", 0.9, 0.05, 1);
+  if (getActiveJob()) throw new HttpError(409, "Wait for the running job to finish first");
+  if (generating) throw new HttpError(409, "Another generation is still running");
+
+  generating = true;
+  try {
+    const proc = Bun.spawn(
+      [
+        resolvePython(),
+        "scripts/generate.py",
+        "--json",
+        `--run=${runDir}`,
+        `--prompt=${prompt}`,
+        `--max-new-tokens=${maxNewTokens}`,
+        `--temperature=${temperature}`,
+        `--top-p=${topP}`,
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, PYTHONPATH: REPO_ROOT, PYTHONUNBUFFERED: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const timer = setTimeout(() => proc.kill(), 120_000);
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+    const last = out.trim().split("\n").at(-1) ?? "";
+    if (code !== 0 || !last.startsWith("{")) {
+      throw new HttpError(500, err.trim().split("\n").at(-1) || "Generation failed");
+    }
+    return JSON.parse(last);
+  } finally {
+    generating = false;
+  }
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS },
+    headers: { "Content-Type": "application/json" },
   });
 }
 
@@ -788,10 +898,17 @@ Bun.serve({
   port: PORT,
   idleTimeout: 120,
   async fetch(req) {
+    if (!isAllowedHost(req)) {
+      return json({ error: "Invalid Host header" }, 403);
+    }
     const url = new URL(req.url);
-    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (req.method === "OPTIONS") return new Response(null, { status: 403 });
+    if ((req.method === "POST" || req.method === "DELETE") && !isAllowedMutation(req, url)) {
+      return json({ error: "Cross-origin requests are not allowed" }, 403);
+    }
 
     if (url.pathname === "/api/runs") {
+      if (req.method !== "GET") return json({ error: "Method not allowed" }, 405);
       return json({ runs: loadRunSummaries(), runsDir: RUNS_DIR });
     }
 
@@ -834,12 +951,31 @@ Bun.serve({
       return json({ files });
     }
 
+    if (url.pathname === "/api/generate") {
+      if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      if (READ_ONLY) return json({ error: "Dashboard is running in read-only mode" }, 403);
+      const ct = req.headers.get("content-type") ?? "";
+      if (!ct.toLowerCase().includes("application/json")) {
+        return json({ error: "Content-Type must be application/json" }, 415);
+      }
+      try {
+        return json(await generateFromRun((await req.json()) as Record<string, unknown>));
+      } catch (err) {
+        const status = err instanceof HttpError ? err.status : 400;
+        return json({ error: err instanceof Error ? err.message : String(err) }, status);
+      }
+    }
+
     if (url.pathname === "/api/jobs" && req.method === "GET") {
       return json(getJobsSnapshot());
     }
 
     if (url.pathname === "/api/jobs" && req.method === "POST") {
       if (READ_ONLY) return json({ error: "Dashboard is running in read-only mode" }, 403);
+      const ct = req.headers.get("content-type") ?? "";
+      if (!ct.toLowerCase().includes("application/json")) {
+        return json({ error: "Content-Type must be application/json" }, 415);
+      }
       try {
         const body = (await req.json()) as Record<string, unknown>;
         const job = startJob(body);
@@ -907,12 +1043,18 @@ Bun.serve({
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
           Connection: "keep-alive",
-          ...CORS,
         },
       });
     }
 
-    // Serve built SPA in production
+    if (url.pathname.startsWith("/api/")) {
+      return json({ error: "Not found" }, 404);
+    }
+
+    // Serve built SPA in production (GET/HEAD only)
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return json({ error: "Method not allowed" }, 405);
+    }
     if (existsSync(DIST_DIR)) {
       const reqPath = url.pathname === "/" ? "/index.html" : url.pathname;
       const filePath = path.join(DIST_DIR, path.normalize(reqPath));

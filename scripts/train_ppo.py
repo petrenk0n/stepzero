@@ -22,20 +22,31 @@ def pick_rl_device() -> torch.device:
 
 @torch.no_grad()
 def evaluate_policy(model: ActorCritic, device: torch.device, episodes: int = 16) -> tuple[float, float]:
-    """Run deterministic (greedy) evaluation episodes and return (mean_return, pass_at_1)."""
+    """Run deterministic (greedy) evaluation episodes and return (mean_return, pass_at_1).
+
+    Records only each environment's first completed episode so early failures cannot
+    crowd out long surviving episodes.
+    """
     env = VectorCartPole(n_envs=episodes, device=device, seed=999)
     obs = env.reset_all()
-    done_returns: list[int] = []
+    recorded = torch.zeros(episodes, dtype=torch.bool, device=device)
+    first_returns = torch.zeros(episodes, device=device)
+    step_counts = torch.zeros(episodes, device=device)
+
     for _ in range(VectorCartPole.MAX_STEPS + 2):
-        logits = model.actor(obs)
-        actions = logits.argmax(dim=-1)
-        obs, _, _, finished = env.step(actions)
-        done_returns.extend(finished)
-        if len(done_returns) >= episodes:
+        actions = model.actor(obs).argmax(dim=-1)
+        obs, _, term, trunc, _, _ = env.step(actions)
+        step_counts += 1.0
+        done = (term > 0.5) | (trunc > 0.5)
+        newly_done = done & ~recorded
+        if bool(newly_done.any()):
+            first_returns[newly_done] = step_counts[newly_done]
+            recorded[newly_done] = True
+        if bool(recorded.all()):
             break
-    if not done_returns:
-        return float(VectorCartPole.MAX_STEPS), 1.0
-    sample = done_returns[:episodes]
+
+    first_returns[~recorded] = step_counts[~recorded]
+    sample = first_returns.tolist()
     mean_ret = sum(sample) / len(sample)
     solved_rate = sum(1 for r in sample if r >= VectorCartPole.MAX_STEPS) / len(sample)
     return mean_ret, solved_rate
@@ -124,9 +135,15 @@ def main() -> None:
                 buf_logp[t] = logp
                 buf_val[t] = val
 
-                obs, reward, term, finished = env.step(action)
+                obs, reward, term, trunc, final_obs, finished = env.step(action)
+                done = torch.clamp(term + trunc, max=1.0)
+                if bool(trunc.any()):
+                    # Time-limit bootstrap from pre-reset final_obs without leaking across the reset
+                    with torch.no_grad():
+                        final_val = model.get_value(final_obs)
+                    reward = reward + cfg.gamma * trunc * final_val
                 buf_rew[t] = reward
-                buf_done[t] = term
+                buf_done[t] = done
                 recent_returns.extend(finished)
                 total_env_steps += cfg.n_envs
 

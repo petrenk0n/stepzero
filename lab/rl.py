@@ -69,7 +69,10 @@ class VectorCartPole:
         self.state[mask] = fresh
         self.ep_len[mask] = 0
 
-    def step(self, action: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[int]]:
+    def step(
+        self,
+        action: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[int]]:
         x, x_dot, theta, theta_dot = self.state.unbind(dim=-1)
         force = torch.where(action == 1, self.FORCE_MAG, -self.FORCE_MAG)
         cos_t = torch.cos(theta)
@@ -89,14 +92,22 @@ class VectorCartPole:
         self.state = torch.stack((x, x_dot, theta, theta_dot), dim=-1)
         self.ep_len += 1
 
+        final_obs = self.state.clone()
         terminated = (x.abs() > self.X_LIMIT) | (theta.abs() > self.THETA_LIMIT)
-        truncated = self.ep_len >= self.MAX_STEPS
+        truncated = (self.ep_len >= self.MAX_STEPS) & ~terminated
         done = terminated | truncated
         reward = torch.ones(self.n_envs, device=self.device)
 
         finished_returns = self.ep_len[done].tolist() if bool(done.any()) else []
         self._reset_mask(done)
-        return self.state.clone(), reward, terminated.float(), finished_returns
+        return (
+            self.state.clone(),
+            reward,
+            terminated.float(),
+            truncated.float(),
+            final_obs,
+            finished_returns,
+        )
 
 
 class ActorCritic(nn.Module):

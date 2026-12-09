@@ -4,8 +4,6 @@
 
 In Lesson 03, Grouped-Query Attention (GQA) shrank the inference KV cache by sharing fewer Key/Value heads across Query heads (`3×` smaller than MHA in our model). **Multi-Head Latent Attention (MLA)**—introduced in DeepSeek-V2 and DeepSeek-V3—pushes KV-cache compression much further by caching a single **low-rank compressed latent vector** per token instead of separate per-head `K` and `V` tensors.
 
----
-
 ## 1. The core idea: cache the bottleneck, not the heads
 
 Even with GQA (`4` KV heads × `head_dim = 64`), every token at every layer still caches `2 × 4 × 64 = 512` floats (`K` and `V`). At 32k–128k context and large batch sizes, that cache eats tens of gigabytes of VRAM and bottlenecks decode bandwidth.
@@ -29,8 +27,6 @@ Compare what gets cached per token, per layer on our `small` preset (`12` Q head
 | **MHA** (`12` KV heads) | `12` K heads + `12` V heads | `1,536` | `1.0×` |
 | **GQA** (`4` KV heads) | `4` K heads + `4` V heads | `512` | `3.0×` |
 | **MLA** (`rank=128, rope=32`) | `c_kv (128)` + shared `k_rope (32)` | **`160`** | **`9.6×`** (`3.2×` smaller than GQA) |
-
----
 
 ## 2. Why MLA needs decoupled RoPE
 
@@ -66,17 +62,17 @@ q = torch.cat((q_nope, q_rope), dim=-1)
 k = torch.cat((k_nope, k_rope_h), dim=-1)
 ```
 
-In production serving engines (like DeepSeek's inference stack), the linear up-projection `w_uk` can even be **absorbed directly into `wq_nope`** (`q_nope @ w_uk` once on the current token), so attention computes `Q · c_kv` directly against the compressed cache without ever materializing `k_nope` in VRAM!
+In production serving engines (like DeepSeek's inference stack), the linear up-projection `w_uk` can even be **absorbed directly into `wq_nope`** (`q_nope @ w_uk` once on the current token), so attention computes `Q · c_kv` directly against the compressed cache without ever materializing `k_nope` in VRAM.
+
+One difference in this lab: with `qk_norm` on (the default), `lab/model.py` also applies QK-Norm to each subspace (omitted from the snippet above). The norm on `k_nope` runs after `w_uk` and is not linear, so the absorption trick only applies as written when QK-Norm is off. The rope-side norms run before the rotation, because a learned gain applied after RoPE would break its relative-position property.
 
 ```widget
 mla-cache
 ```
 
----
-
 ## 3. Run the GQA vs MLA ablation
 
-Train the exact same model on the same data and seed twice—once with our default **GQA** (`4` KV heads, `512` cached floats/tok/layer) and once with **MLA** (`kv_lora_rank = 128`, `160` cached floats/tok/layer):
+Train the same model on the same data and seed twice—once with our default **GQA** (`4` KV heads, `512` cached floats/tok/layer) and once with **MLA** (`kv_lora_rank = 128`, `160` cached floats/tok/layer):
 
 ```run
 kind: train_m1
@@ -98,8 +94,6 @@ kv_lora_rank: 128
 Select both runs in the sidebar and compare:
 - **Metrics → Validation loss & Training loss:** MLA matches (and at larger scales often beats) GQA quality despite caching **3.2× fewer floats per token**, because `w_uk` and `w_uv` still give all `12` heads distinct projections.
 - **Config:** inspect `model.attn_type`, `model.kv_lora_rank`, and `model.params_m`.
-
----
 
 ## 4. Check yourself
 
@@ -129,3 +123,9 @@ Select both runs in the sidebar and compare:
    They attack the two opposite bottlenecks of large LLMs: **MoE** solves the **compute bottleneck** (scaling total model capacity without scaling active FLOPs per token), while **MLA** solves the **inference memory-bandwidth bottleneck** (shrinking the KV cache by ~10× vs MHA so long contexts and large serving batches fit in VRAM).
 
    </details>
+
+## Further reading
+
+- DeepSeek, [DeepSeek-V2](https://arxiv.org/abs/2405.04434). The paper that introduced MLA and decoupled RoPE.
+- DeepSeek, [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437). MLA combined with MoE at scale.
+- Ainslie et al., [GQA](https://arxiv.org/abs/2305.13245). The baseline MLA is compared against.

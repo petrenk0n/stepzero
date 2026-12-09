@@ -2,8 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
+
 import torch
+
+
+def _save_peak_tflops(device_name: str, tflops: float, runs_dir: Path = Path("runs")) -> None:
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    path = runs_dir / ".gpu_peak_tflops.json"
+    path.write_text(
+        json.dumps({"device": device_name, "tflops": round(tflops, 2)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def main() -> None:
@@ -32,7 +44,9 @@ def main() -> None:
         dt = (time.perf_counter() - t0) / iters
         tflops = (2 * n**3) / dt / 1e12
         preset = "medium" if vram_gb >= 40 else ("small" if vram_gb >= 20 else "tiny")
+        _save_peak_tflops(name, tflops)
         print(f"Peak compiled {dtype_name} GEMM ({n}x{n}): {tflops:.1f} TFLOPS")
+        print(f"Saved baseline to runs/.gpu_peak_tflops.json (used automatically for MFU)")
         print(f"Recommended flags: --preset {preset} --peak-tflops {tflops:.1f}")
     elif torch.backends.mps.is_available():
         device = torch.device("mps")
@@ -50,8 +64,10 @@ def main() -> None:
         torch.mps.synchronize()
         dt = (time.perf_counter() - t0) / iters
         tflops = (2 * n**3) / dt / 1e12
+        _save_peak_tflops("Apple Silicon (MPS)", tflops)
         print("Device:  Apple Silicon (MPS)")
         print(f"Peak FP16 GEMM ({n}x{n}): {tflops:.1f} TFLOPS")
+        print("Saved baseline to runs/.gpu_peak_tflops.json (used automatically for MFU)")
         print(f"Recommended flags: --preset tiny --peak-tflops {tflops:.1f}")
     else:
         print("Device:  CPU only (no CUDA or Apple MPS detected)")

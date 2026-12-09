@@ -11,7 +11,7 @@ Architecture:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import torch
 import torch.nn as nn
@@ -255,8 +255,13 @@ class MultiHeadLatentAttention(nn.Module):
         self.w_kr = nn.Linear(cfg.d_model, self.rope_dim, bias=False)
 
         self.wo = nn.Linear(cfg.n_heads * cfg.head_dim, cfg.d_model, bias=False)
-        self.q_norm = RMSNorm(cfg.head_dim, cfg.norm_eps) if cfg.qk_norm else None
-        self.k_norm = RMSNorm(cfg.head_dim, cfg.norm_eps) if cfg.qk_norm else None
+        # QK-Norm per subspace. The rope norms run before the rotation: a learned per-element
+        # gain applied after RoPE would break its relative-position property.
+        qk = cfg.qk_norm
+        self.q_nope_norm = RMSNorm(self.nope_dim, cfg.norm_eps) if qk else nn.Identity()
+        self.k_nope_norm = RMSNorm(self.nope_dim, cfg.norm_eps) if qk else nn.Identity()
+        self.q_rope_norm = RMSNorm(self.rope_dim, cfg.norm_eps) if qk else nn.Identity()
+        self.k_rope_norm = RMSNorm(self.rope_dim, cfg.norm_eps) if qk else nn.Identity()
 
     def forward(
         self,
@@ -268,12 +273,13 @@ class MultiHeadLatentAttention(nn.Module):
         b, t, _ = x.shape
 
         q_nope = self.wq_nope(x).view(b, t, self.n_heads, self.nope_dim).transpose(1, 2)
+        q_nope = self.q_nope_norm(q_nope)
         q_rope = self.wq_rope(x).view(b, t, self.n_heads, self.rope_dim).transpose(1, 2)
-        q_rope = apply_rope(q_rope, cos, sin)
+        q_rope = apply_rope(self.q_rope_norm(q_rope), cos, sin)
 
         # Compress KV into tiny latent c_kv and single rotary key k_rope
         c_kv = self.kv_norm(self.w_dkv(x))  # (B, T, kv_lora_rank)
-        k_rope = self.w_kr(x).view(b, 1, t, self.rope_dim)
+        k_rope = self.k_rope_norm(self.w_kr(x)).view(b, 1, t, self.rope_dim)
         k_rope = apply_rope(k_rope, cos, sin).squeeze(1)  # (B, T, rope_dim)
 
         if kv_cache is not None:
@@ -281,15 +287,12 @@ class MultiHeadLatentAttention(nn.Module):
 
         total_t = c_kv.size(1)
         k_nope = self.w_uk(c_kv).view(b, total_t, self.n_heads, self.nope_dim).transpose(1, 2)
+        k_nope = self.k_nope_norm(k_nope)
         v = self.w_uv(c_kv).view(b, total_t, self.n_heads, self.head_dim).transpose(1, 2)
         k_rope_h = k_rope[:, None, :, :].expand(b, self.n_heads, total_t, self.rope_dim)
 
         q = torch.cat((q_nope, q_rope), dim=-1)
         k = torch.cat((k_nope, k_rope_h), dim=-1)
-
-        if self.q_norm is not None:
-            q = self.q_norm(q)
-            k = self.k_norm(k)
 
         is_causal = kv_cache is None or (t > 1 and kv_cache.pos == 0)
         if kv_cache is not None and t > 1 and kv_cache.pos > 0:
@@ -336,7 +339,11 @@ class MoELayer(nn.Module):
         logits = self.router(x_flat)  # (N, E)
         probs = F.softmax(logits.float(), dim=-1)
         topk_probs, topk_idx = torch.topk(probs, self.top_k, dim=-1)  # (N, K)
-        topk_weights = (topk_probs / topk_probs.sum(dim=-1, keepdim=True)).to(x.dtype)
+        # Skip renormalization when top_k == 1 (dividing by itself yields constant 1 and zero router grad)
+        if self.top_k == 1:
+            topk_weights = topk_probs.to(x.dtype)
+        else:
+            topk_weights = (topk_probs / topk_probs.sum(dim=-1, keepdim=True)).to(x.dtype)
 
         # Switch load-balancing loss: E * sum(f_i * P_i); equals 1.0 under uniform routing
         counts = torch.bincount(topk_idx.reshape(-1), minlength=self.n_experts).float()
@@ -553,3 +560,23 @@ class Transformer(nn.Module):
             logits, _ = self(next_id, kv_cache=cache)
 
         return torch.cat(out, dim=1)
+
+
+def save_model(model: Transformer, path) -> None:
+    """Save weights in half precision. A tied lm_head is skipped and rebuilt on load."""
+    weights = {
+        k: v.half()
+        for k, v in model.state_dict().items()
+        if not (model.cfg.tie_embeddings and k == "lm_head.weight")
+    }
+    torch.save({"config": asdict(model.cfg), "state_dict": weights}, path)
+
+
+def load_model(path, device: torch.device | str = "cpu") -> Transformer:
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    model = Transformer(ModelConfig(**ckpt["config"]))
+    weights = {k: v.float() for k, v in ckpt["state_dict"].items()}
+    missing, unexpected = model.load_state_dict(weights, strict=False)
+    if unexpected or set(missing) - {"lm_head.weight"}:
+        raise RuntimeError(f"checkpoint mismatch: missing={missing} unexpected={unexpected}")
+    return model.to(device).eval()

@@ -2,8 +2,6 @@
 
 **Files:** `lab/model.py` (`ModelConfig`, `Transformer.forward`)
 
----
-
 ## 1. Where the parameters live
 
 Before a single gradient step runs, you define a **`ModelConfig`**. Those numbers dictate:
@@ -28,8 +26,6 @@ Notice two things right away:
 model-sizer
 ```
 
----
-
 ## 2. Six rules for choosing `ModelConfig`
 
 1. **Aspect Ratio (`d_model / n_layers ≈ 64 to 128`):**
@@ -40,13 +36,11 @@ model-sizer
 3. **GQA Ratio (`n_heads / n_kv_heads ≈ 3× to 8×`):**
    - `n_kv_heads` must evenly divide `n_heads`. Ours is `12 / 4 = 3×`; Llama 3 8B is `32 / 8 = 4×`; Llama 3 70B is `64 / 8 = 8×`.
 4. **SwiGLU `d_ff ≈ (8/3) × d_model` (rounded to a multiple of 64/128):**
-   - Original Transformers had **2** MLP matrices with `4 × d_model` (`2 × 4 = 8`). SwiGLU has **3** matrices (`gate, up, down`), so `(8/3)` keeps the exact same parameter budget (`3 × 8/3 = 8`). For `d_model = 768`, `768 × 8/3 = 2048` cleanly.
+   - Original Transformers had **2** MLP matrices with `4 × d_model` (`2 × 4 = 8`). SwiGLU has **3** matrices (`gate, up, down`), so `(8/3)` keeps the same parameter budget (`3 × 8/3 = 8`). For `d_model = 768`, `768 × 8/3 = 2048` cleanly.
 5. **Pad dimensions to multiples of `64` or `128`:**
    - GPT-2's tokenizer has `50,257` tokens, but we set `vocab_size = 50,304` (`+47` unused slots) purely because `50,304` divides evenly by `64` and `128`, keeping NVIDIA Tensor Cores at peak speed.
 6. **`tie_embeddings`:**
    - **Small models (<1B):** tie `tok_emb` and `lm_head` (otherwise embeddings eat half the model). **Large models (7B+):** untie them—embeddings become a tiny % of total weights and untying slightly improves quality.
-
----
 
 ## 3. Walking through `Transformer.forward()` (`lab/model.py`)
 
@@ -91,9 +85,7 @@ $$
 \mathcal{L}_0 = -\ln\!\left(\frac{1}{V}\right) = \ln(50{,}304) \approx 10.83
 $$
 
-- **Sanity check:** If you launch a brand-new pretraining run and step-0 loss is `2.0` or `45.0` instead of `~10.83`, you immediately know something is broken (data leakage, bad init scale, or wrong loss calculation)!
-
----
+- **Sanity check:** If you launch a brand-new pretraining run and step-0 loss is `2.0` or `45.0` instead of `~10.83`, you immediately know something is broken (data leakage, bad init scale, or wrong loss calculation).
 
 ## 4. Verify on your hardware
 
@@ -103,8 +95,6 @@ Run `scripts/verify_model.py` directly below (or from the repo root in your term
 kind: verify_model
 preset: small
 ```
-
----
 
 ## 5. Check yourself
 
@@ -122,11 +112,11 @@ preset: small
    <details>
    <summary>Show answer</summary>
 
-   A classic Transformer MLP has **2** matrices (`up` and `down`), so `4 × d_model` uses `2 × 4 = 8` matrix-units of parameters. SwiGLU adds a third gating matrix (`gate`, `up`, `down`), so shrinking the hidden width to `(8/3) × d_model` keeps the exact same parameter budget (`3 × 8/3 = 8`).
+   A classic Transformer MLP has **2** matrices (`up` and `down`), so `4 × d_model` uses `2 × 4 = 8` matrix-units of parameters. SwiGLU adds a third gating matrix (`gate`, `up`, `down`), so shrinking the hidden width to `(8/3) × d_model` keeps the same parameter budget (`3 × 8/3 = 8`).
 
    </details>
 
-3. **Spot the bug:** Suppose you start training a brand-new 150M model from random weights and on **step 1** the loss is already `0.02`. What bug did you almost certainly write in your dataloader (`x` and `targets`)?
+3. **Spot the bug:** Suppose you start training a brand-new 150M model from random weights and within the first few dozen steps the loss is already `0.02`. What bug did you almost certainly write in your dataloader (`x` and `targets`)?
 
    <details>
    <summary>Show answer</summary>
@@ -134,3 +124,10 @@ preset: small
    You forgot to **shift `targets` by 1 token** (`targets = x` instead of `x = chunk[:-1], y = chunk[1:]`), so the model is just copying the current input token to the output instead of predicting the *next* token—a classic silent data-leakage bug.
 
    </details>
+
+## Further reading
+
+- Vaswani et al., [Attention Is All You Need](https://arxiv.org/abs/1706.03762). The original Transformer paper.
+- Andrej Karpathy, [Let's build GPT: from scratch, in code, spelled out](https://www.youtube.com/watch?v=kCc8FmEb1nY). The forward pass built one piece at a time.
+- Jay Alammar, [The Illustrated Transformer](https://jalammar.github.io/illustrated-transformer/). Diagrams of every tensor in the forward pass.
+- Anthropic, [A Mathematical Framework for Transformer Circuits](https://transformer-circuits.pub/2021/framework/index.html). Where the "residual stream" view comes from.

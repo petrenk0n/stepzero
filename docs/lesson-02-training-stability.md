@@ -4,8 +4,6 @@
 
 Deep Transformers fail silently before they fail loudly. By the time your loss curve turns into `NaN`, activation scales and attention logits have usually been drifting for hundreds of steps. This lesson walks through the three mechanisms in `lab/model.py` that keep training stable at high learning rates.
 
----
-
 ## 1. Why deep models blow up
 
 Every layer in our model reads from and writes back into a shared `(B, T, D)` vector called the **residual stream**:
@@ -31,9 +29,7 @@ flowchart LR
     end
 ```
 
-With **Pre-Norm**, the backward pass has an unobstructed highway straight from the final loss back to `tok_emb` through every `+` node, so training works cleanly without brittle learning-rate warmup hacks.
-
----
+With **Pre-Norm**, the backward pass has an unobstructed highway straight from the final loss back to `tok_emb` through every `+` node, so training is far less sensitive to learning-rate warmup. (`scripts/train_m1.py` still uses a short 25-step warmup.)
 
 ## 2. RMSNorm and fp32 upcasting
 
@@ -56,8 +52,6 @@ Two details matter here:
 - **No mean subtraction, no bias:** dropping both gives the same stability as LayerNorm with fewer memory reads and slightly faster kernels.
 - **`x.float()` upcasting:** during BF16/FP16 training, squaring activations (`x.pow(2)`) in 16-bit precision loses accuracy and can underflow or overflow. Upcasting to fp32 inside the norm costs almost nothing and eliminates a common source of silent `NaN`s.
 
----
-
 ## 3. Residual initialization scaling (`1 / sqrt(2L)`)
 
 At step 0, weights are initialized with `std = 0.02`. Without adjustment, adding `2L` sublayers into the residual stream still multiplies initial activation variance by `2L`.
@@ -79,15 +73,13 @@ for block in self.blocks:
 
 Because each branch now contributes variance proportional to `1 / (2L)`, summing `2L` branches adds total variance `2L × (1 / 2L) = 1`. Layer 12 starts at roughly the same activation scale as layer 1, and step-0 loss lands right at `ln(vocab_size) ≈ 10.83`.
 
----
-
 ## 4. QK-Norm: stopping attention logit spikes
 
 Pre-Norm and `1 / sqrt(2L)` keep step 0 clean, but another failure mode shows up **mid-training**—especially at higher learning rates or larger scales.
 
 Inside attention, scores come from the dot product `Q · K / sqrt(head_dim)`. As `wq` and `wk` weights grow during training, those dot products grow quadratically with weight magnitude. Once a few attention logits climb into the tens or hundreds, softmax collapses onto a single token (`[0, 0, ..., 1.0, ..., 0]`), attention entropy drops near zero, and `grad_norm` spikes.
 
-**QK-Norm** (used in Qwen3, Gemma 2/3, and ViT-22B) applies `RMSNorm` to `Q` and `K` per head right before RoPE:
+**QK-Norm** (used in Qwen3, Gemma 3, and ViT-22B) applies `RMSNorm` to `Q` and `K` per head right before RoPE:
 
 ```python
 if self.q_norm is not None:
@@ -103,8 +95,6 @@ Normalizing `Q` and `K` keeps their magnitudes bounded no matter how large `wq` 
 ```widget
 stability-lab
 ```
-
----
 
 ## 5. Run the QK-Norm ablation
 
@@ -131,8 +121,6 @@ qk_norm: false
 Select both runs in the sidebar and check:
 - **Metrics → Gradient norm & Training loss:** watch whether the `--no-qk-norm` run exhibits sharper `grad_norm` spikes or slower/noisier loss convergence at `lr = 2e-3`.
 - **Config:** confirm `model.qk_norm` (`true` vs `false`) is the only difference between the two runs.
-
----
 
 ## 6. Check yourself
 
@@ -162,3 +150,10 @@ Select both runs in the sidebar and check:
    **Attention logit growth / entropy collapse**: `Q` and `K` magnitudes drift upward, making `Q · K` dot products huge so softmax collapses to a one-hot spike and produces massive gradients. Enabling **`qk_norm=True`** bounds `Q` and `K` norms before attention and prevents logit explosion.
 
    </details>
+
+## Further reading
+
+- Zhang and Sennrich, [Root Mean Square Layer Normalization](https://arxiv.org/abs/1910.07467). The RMSNorm paper.
+- Xiong et al., [On Layer Normalization in the Transformer Architecture](https://arxiv.org/abs/2002.04745). Why Pre-Norm trains more stably than Post-Norm.
+- Henry et al., [Query-Key Normalization for Transformers](https://arxiv.org/abs/2010.04245). The QK-Norm paper.
+- Andrej Karpathy, [Let's reproduce GPT-2 (124M)](https://www.youtube.com/watch?v=l8pRSuU81PU). Covers the `1/sqrt(2L)` residual init and checking step-0 loss.

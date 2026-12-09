@@ -1,14 +1,138 @@
+import { Play } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Slider } from "@/components/ui/slider";
 import type { RunDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface RolloutViewerProps {
   runs: RunDetail[];
   colorMap: Record<string, string>;
+  readOnly: boolean;
 }
 
-export function RolloutViewer({ runs, colorMap }: RolloutViewerProps) {
+interface Generation {
+  prompt: string;
+  completion: string;
+  tokens: number;
+  tok_per_sec: number;
+}
+
+// Prompt box for a run's saved model.pt. The model is a text completer, not a chat
+// assistant, so the output is shown as a continuation of the prompt.
+function TryModel({ run }: { run: RunDetail }) {
+  const [prompt, setPrompt] = useState("Once upon a time");
+  const [temperature, setTemperature] = useState(0.8);
+  const [topP, setTopP] = useState(0.9);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Generation | null>(null);
+
+  useEffect(() => {
+    setResult(null);
+    setError("");
+  }, [run.meta.id]);
+
+  const generate = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runId: run.meta.id, prompt, temperature, topP, maxNewTokens: 160 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Generation failed");
+      setResult({ prompt, ...data });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-border bg-card">
+      <div className="border-b border-border px-5 py-4">
+        <h3 className="text-[14px] font-medium">Try your model</h3>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Type the start of a text and {run.meta.name} continues it, using the weights saved at
+          the end of training.
+        </p>
+      </div>
+
+      <div className="space-y-4 p-5">
+        <textarea
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !busy) generate();
+          }}
+          rows={2}
+          maxLength={2000}
+          className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-[14px] leading-6 placeholder:text-muted-foreground focus:ring-2 focus:ring-ring focus:outline-none"
+          placeholder="Start a sentence"
+        />
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-[13px] text-muted-foreground">
+          <label className="flex items-center gap-2.5">
+            <span>Temperature</span>
+            <Slider
+              value={[Math.round(temperature * 100)]}
+              onValueChange={([v]) => setTemperature((v ?? 0) / 100)}
+              max={150}
+              step={5}
+              className="w-28"
+            />
+            <span className="w-8 font-mono text-[12px] text-foreground tabular-nums">
+              {temperature.toFixed(2)}
+            </span>
+          </label>
+          <label className="flex items-center gap-2.5">
+            <span>Top-p</span>
+            <Slider
+              value={[Math.round(topP * 100)]}
+              onValueChange={([v]) => setTopP((v ?? 5) / 100)}
+              min={5}
+              max={100}
+              step={5}
+              className="w-28"
+            />
+            <span className="w-8 font-mono text-[12px] text-foreground tabular-nums">
+              {topP.toFixed(2)}
+            </span>
+          </label>
+          <button
+            type="button"
+            onClick={generate}
+            disabled={busy || !prompt.trim()}
+            className="ml-auto inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <Play className="h-3 w-3 fill-current" />
+            {busy ? "Generating…" : "Generate"}
+          </button>
+        </div>
+
+        {error && <p className="text-[13px] text-destructive">{error}</p>}
+
+        {result && (
+          <div className="rounded-lg border border-border bg-background p-4">
+            <p className="text-[15px] leading-7 whitespace-pre-wrap">
+              <span className="text-muted-foreground">{result.prompt}</span>
+              <span>{result.completion}</span>
+            </p>
+            <div className="mt-3 font-mono text-[12px] text-muted-foreground tabular-nums">
+              {result.tokens} tokens · {result.tok_per_sec.toFixed(0)} tok/s
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function RolloutViewer({ runs, colorMap, readOnly }: RolloutViewerProps) {
   const runsWithSamples = runs.filter((r) => r.samples.length > 0);
   const [activeRunId, setActiveRunId] = useState<string>("");
   const [sampleIdx, setSampleIdx] = useState<number>(0);
@@ -76,6 +200,8 @@ export function RolloutViewer({ runs, colorMap }: RolloutViewerProps) {
           {samples.length} logged {samples.length === 1 ? "episode" : "episodes"}
         </span>
       </div>
+
+      {activeRun.hasModel && !readOnly && <TryModel run={activeRun} />}
 
       {/* Split-pane rollout explorer */}
       <div className="panel-surface grid min-h-[520px] grid-cols-1 overflow-hidden rounded-xl md:grid-cols-[270px_1fr]">
@@ -203,7 +329,7 @@ export function RolloutViewer({ runs, colorMap }: RolloutViewerProps) {
                             className="rounded-full border border-border px-2 py-px font-mono text-[11px] text-warn"
                             title="Labels set to -100, so these tokens add nothing to the loss"
                           >
-                            masked −100
+                            masked -100
                           </span>
                         )}
                       </div>

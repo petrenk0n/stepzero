@@ -31,7 +31,7 @@ export function formatCompact(n: number | null | undefined, digits = 1): string 
 export function formatMetric(n: number | null | undefined, key?: string): string {
   if (n === null || n === undefined || Number.isNaN(n)) return "—";
   if (key === "lr") return n === 0 ? "0" : n.toExponential(1);
-  if (key === "kl") return n.toFixed(4);
+  if (key === "kl" || key === "log_ratio_drift") return n.toFixed(4);
   if (key === "tok_per_sec") return `${formatCompact(n, 1)}/s`;
   if (key === "mfu") return `${n.toFixed(1)}%`;
   if (key === "mask_frac") return `${(n * 100).toFixed(1)}%`;
@@ -181,6 +181,13 @@ export const KNOWN_CHARTS: ChartSpec[] = [
     group: "rl",
   },
   {
+    key: "log_ratio_drift",
+    title: "Log-ratio drift (vs π_ref)",
+    description:
+      "Mean absolute per-token |log π − log π_ref| across preference pairs. Tracks how far the DPO policy has moved from the frozen reference without sampling online rollouts.",
+    group: "rl",
+  },
+  {
     key: "reward",
     title: "Verifier reward",
     description:
@@ -264,9 +271,9 @@ export interface ModelPresetInfo {
 }
 
 export const MODEL_PRESETS: ModelPresetInfo[] = [
-  { id: "tiny", params: "25M", estVramGb: 3, heads: 6, defaultKv: 2 },
+  { id: "tiny", params: "28.8M", estVramGb: 3, heads: 6, defaultKv: 2 },
   { id: "small", params: "114M", estVramGb: 12, heads: 12, defaultKv: 4 },
-  { id: "medium", params: "310M", estVramGb: 24, heads: 16, defaultKv: 4 },
+  { id: "medium", params: "277M", estVramGb: 24, heads: 16, defaultKv: 4 },
 ];
 
 export function presetVramWarning(

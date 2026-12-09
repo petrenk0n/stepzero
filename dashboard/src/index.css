@@ -32,6 +32,12 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-c1: var(--c1);
+  --color-c2: var(--c2);
+  --color-c3: var(--c3);
+  --color-c4: var(--c4);
+  --color-c5: var(--c5);
+  --color-c6: var(--c6);
 }
 
 /* Run colors are variables so each theme gets its own tuned set. */
@@ -68,27 +74,27 @@
 }
 
 .dark {
-  --background: #000000;
-  --sidebar: #000000;
+  --background: #111111;
+  --sidebar: #0d0d0d;
   --foreground: #ededed;
-  --card: #0a0a0a;
+  --card: #181818;
   --card-foreground: #ededed;
-  --popover: #0a0a0a;
+  --popover: #1c1c1c;
   --popover-foreground: #ededed;
   --primary: #ededed;
-  --primary-foreground: #0a0a0a;
-  --secondary: #1a1a1a;
+  --primary-foreground: #111111;
+  --secondary: #242424;
   --secondary-foreground: #ededed;
-  --muted: #0a0a0a;
-  --muted-foreground: #a1a1a1;
-  --accent: #1f1f1f;
+  --muted: #181818;
+  --muted-foreground: #a8a8a8;
+  --accent: #2a2a2a;
   --accent-foreground: #ededed;
   --destructive: #ff6166;
   --good: #62c073;
   --warn: #ffb224;
   --link: #52a8ff;
-  --border: #242424;
-  --input: #2e2e2e;
+  --border: #2c2c2c;
+  --input: #3a3a3a;
   --ring: rgba(82, 168, 255, 0.45);
   --c1: #52a8ff;
   --c2: #bf7af0;

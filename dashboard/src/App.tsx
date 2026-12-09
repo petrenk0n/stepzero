@@ -35,7 +35,7 @@ const TABS: { id: ViewTab; label: string; info: string }[] = [
   {
     id: "rollouts",
     label: "Rollouts",
-    info: "Text samples generated at eval checkpoints and multi-turn RLVR episodes, including verifier rewards and masked (−100) tool observations.",
+    info: "Try your trained model on your own prompts, and read the text samples and multi-turn episodes each run logged during evaluation, including rewards and masked (−100) turns.",
   },
   {
     id: "logs",
@@ -58,7 +58,7 @@ export function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem("stepzero-theme");
     if (saved) return saved === "dark";
-    return true;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
   const [activeTab, setActiveTab] = useState<ViewTab>(() => {
     const param = new URLSearchParams(window.location.search).get("tab");
@@ -574,7 +574,11 @@ export function App() {
                   )}
 
                   {activeTab === "rollouts" && (
-                    <RolloutViewer runs={selectedDetails} colorMap={colorMap} />
+                    <RolloutViewer
+                      runs={selectedDetails}
+                      colorMap={colorMap}
+                      readOnly={jobsSnapshot.readOnly}
+                    />
                   )}
 
                   {activeTab === "logs" && (

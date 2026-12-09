@@ -2,9 +2,7 @@
 
 **Files:** `lab/model.py` (`precompute_rope`, `apply_rope`, `GroupedQueryAttention`)
 
-Attention is the only place in a Transformer where tokens talk to each other—MLPs process each token completely independently. Every modern decoder-only LLM (Llama, Qwen, Gemma, Mistral, DeepSeek) combines three upgrades over the 2017 attention block: **RoPE**, **Grouped-Query Attention (GQA)**, and **Flash SDPA**.
-
----
+Attention is the only place in a Transformer where tokens talk to each other—MLPs process each token completely independently. Most modern decoder-only LLMs (Llama 3, Qwen, Gemma, Mistral) combine three upgrades over the 2017 attention block: **RoPE**, **Grouped-Query Attention (GQA)**, and **Flash SDPA** (while DeepSeek-V2/V3 push KV compression further with MLA, covered in Lesson 08).
 
 ## 1. What attention actually computes
 
@@ -33,11 +31,9 @@ flowchart LR
     S --> O["wo<br/>(B, T, D)"]
 ```
 
----
-
 ## 2. RoPE: position by rotation
 
-On its own, attention is a set operation—without position information, `"dog bites man"` and `"man bites dog"` produce the exact same attention scores.
+On its own, attention has no notion of order. Without position information, the score between `"dog"` and `"bites"` is the same in `"dog bites man"` and `"man bites dog"`, so the model cannot tell who bit whom.
 
 Early models added a learned position vector onto `tok_emb`. Modern LLMs use **Rotary Positional Embeddings (RoPE)** instead: split each head's `head_dim` into `head_dim / 2` pairs of numbers `(x1, x2)` and rotate each 2D pair by an angle proportional to its token position `pos`.
 
@@ -62,11 +58,9 @@ $$
 \langle R_m q,\; R_n k \rangle = q^\top R_{n - m} k
 $$
 
-  Token 10 attending to token 7 sees the exact same geometric relationship as token 500 attending to token 497.
+  Token 10 attending to token 7 sees the same geometric relationship as token 500 attending to token 497.
 - **Multi-scale clocks:** early pairs rotate quickly (`ω ≈ 1`, sharp local syntax over 1–5 tokens), while later pairs rotate slowly (`ω ≈ 1/10000`, coarse long-range document structure).
 - **Zero extra parameters:** `rope_cos` and `rope_sin` are deterministic buffers—nothing to learn or store in checkpoints.
-
----
 
 ## 3. Grouped-Query Attention (GQA)
 
@@ -95,15 +89,11 @@ y = F.scaled_dot_product_attention(
 
 Passing `enable_gqa=True` tells PyTorch's FlashAttention kernel to index each shared KV head directly on-chip rather than calling `repeat_interleave` to materialize full-size copies in VRAM.
 
----
-
 ## 4. Flash SDPA: why attention fits in VRAM
 
 Written naively in PyTorch, attention computes `scores = (q @ k.transpose(-2, -1)) / sqrt(d)`, which materializes a `(B, H, T, T)` matrix in GPU VRAM. Doubling context length `T` quadruples attention memory (`O(T²)`).
 
-`F.scaled_dot_product_attention` dispatches to **FlashAttention** on CUDA GPUs. It computes the **exact same mathematical output** by tiling `Q`, `K`, and `V` into small blocks that stay inside ultra-fast on-chip SRAM, running an online softmax as blocks stream past—cutting attention memory from `O(T²)` down to `O(T)` and running several times faster because it avoids round-tripping the huge score matrix to HBM VRAM.
-
----
+`F.scaled_dot_product_attention` dispatches to **FlashAttention** on CUDA GPUs. It computes the **same mathematical output** by tiling `Q`, `K`, and `V` into small blocks that stay inside ultra-fast on-chip SRAM, running an online softmax as blocks stream past—cutting attention memory from `O(T²)` down to `O(T)` and running several times faster because it avoids round-tripping the huge score matrix to HBM VRAM.
 
 ## 5. Run the GQA vs MHA ablation
 
@@ -128,8 +118,6 @@ Select both runs in the sidebar and check:
 - **Metrics → Validation loss & Training loss:** how close is GQA to full MHA even with 3× fewer KV heads?
 - **Metrics → Throughput & Peak VRAM:** compare `tok/s` and memory footprint.
 - **Config:** check `model.n_kv_heads` and `model.params_m` to see the exact architectural delta.
-
----
 
 ## 6. Check yourself
 
@@ -159,3 +147,10 @@ Select both runs in the sidebar and check:
    It **doubles** (`2×`). KV-cache size is `2 × n_layers × B × n_kv_heads × seq_len × head_dim × bytes_per_elem`, which scales linearly with `n_kv_heads` (and is completely independent of `n_heads` once `head_dim` is fixed).
 
    </details>
+
+## Further reading
+
+- Su et al., [RoFormer: Enhanced Transformer with Rotary Position Embedding](https://arxiv.org/abs/2104.09864). The RoPE paper.
+- Ainslie et al., [GQA: Training Generalized Multi-Query Transformer Models](https://arxiv.org/abs/2305.13245). The GQA paper.
+- Dao et al., [FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135).
+- Lilian Weng, [The Transformer Family Version 2.0](https://lilianweng.github.io/posts/2023-01-27-the-transformer-family-v2/). A survey of attention and position-encoding variants.

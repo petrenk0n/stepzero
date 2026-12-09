@@ -1,14 +1,15 @@
-![StepZero: learn how LLMs are trained by training small ones on your own GPU](./assets/banner.png)
+![StepZero: train small LLMs on your own hardware, with lessons and a live dashboard](./assets/banner.png)
 
-StepZero is a small PyTorch codebase (a modern decoder-only Transformer, a pretraining
-script, and two optimizers), a set of lessons that walk through the code, and a local
-dashboard where you start training runs and watch them live. You can work through it on
-your own or with a coding agent: [`AGENTS.md`](./AGENTS.md) tells the agent how to set up
-your machine and how to teach.
+StepZero is a small PyTorch codebase, a set of lessons that walk through it, and a local
+dashboard where you start training runs, watch them live, and then try the model you
+trained. The code covers pretraining a modern decoder-only Transformer (including
+mixture-of-experts and latent attention), PPO, supervised fine-tuning, LoRA, and DPO. You
+can work through it on your own or with a coding agent: [`AGENTS.md`](./AGENTS.md) tells
+the agent how to set up your machine and how to teach.
 
 ![Two pretraining runs compared in the StepZero dashboard](./assets/metrics-preview.png)
 
-<sub>Comparing an AdamW and a Muon run. The data shown is from `scripts/seed_demo.py`.</sub>
+<sub>AdamW and Muon on TinyStories: 700 steps each of the `tiny` preset, about 20 seconds per run on an RTX 5090.</sub>
 
 ## Who it's for
 
@@ -32,7 +33,9 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
-| `tests/test_model.py` | Checks causality, RoPE, KV-cache equivalence, and loss masking |
+| `scripts/generate.py` | Generates text from a model saved by `train_m1.py` |
+| `tests/` | Model, RL, and post-training tests, plus property tests for the bugs fixed so far |
+| `dashboard/tests/` | Server security, CSS, and lesson-rendering tests |
 | `dashboard/` | Bun + React app: metrics, samples, logs, config diffs, and the lessons |
 | `docs/` | Lessons and the glossary |
 
@@ -53,11 +56,11 @@ uv venv --python 3.12 && source .venv/bin/activate
 uv pip install torch numpy tiktoken datasets pytest
 
 # Run the tests, then measure your GPU
-PYTHONPATH=. pytest tests/test_model.py
+PYTHONPATH=. pytest
 PYTHONPATH=. python scripts/bench_gpu.py
 
-# Build and start the dashboard
-cd dashboard && bun install && bun run build && HOST=127.0.0.1 bun run start
+# Build and start the dashboard (binds to 127.0.0.1:8080 by default)
+cd dashboard && bun install && bun run build && bun run start
 ```
 
 Open http://localhost:8080. To explore the dashboard before you've trained anything, run
@@ -87,12 +90,36 @@ Pick the preset that fits your GPU:
 
 | Preset | Parameters | Hardware |
 | --- | --- | --- |
-| `tiny` | ~25M | Laptops, Apple Silicon, 8–16 GB GPUs |
+| `tiny` | ~28.8M | Laptops, Apple Silicon, 8–16 GB GPUs |
 | `small` | ~114M | 24–32 GB GPUs (RTX 3090, 4090, 5090) |
-| `medium` | ~310M | 32–80 GB GPUs |
+| `medium` | ~277M | 32–80 GB GPUs |
 
-Pass `--peak-tflops` with the number from `bench_gpu.py` so MFU is measured against
-your own hardware.
+Run `scripts/bench_gpu.py` once before training so `train_m1.py` automatically loads
+your GPU's measured peak TFLOPS for MFU (or pass `--peak-tflops` explicitly).
+
+## Try the model you trained
+
+`train_m1.py` saves the trained weights to `runs/<id>/model.pt` when it finishes (pass
+`--no-save` to skip). Open the run's Rollouts tab, type the start of a text, and the
+model continues it.
+
+![The Try your model panel continuing "Once upon a time" with a short story](./assets/try-model-preview.png)
+
+Or from a terminal:
+
+```bash
+PYTHONPATH=. python scripts/generate.py --run <run-id> --prompt "Once upon a time"
+```
+
+For a first model that writes readable text quickly, train on TinyStories. About 700
+steps of the `tiny` preset takes about 20 seconds on an RTX 5090, or a few minutes on an Apple Silicon laptop, and produces
+short children's stories that mostly hold together:
+
+```bash
+PYTHONPATH=. python scripts/train_m1.py --preset tiny --dataset tinystories --steps 700 --name my-first-model
+```
+
+These are base models that continue text. They are not chat assistants.
 
 ## Logging from your own scripts
 
@@ -104,7 +131,7 @@ from lab import Monitor
 with Monitor("my-run", config={"lr": 3e-4}) as mon:
     mon.log(step=100, tokens=6_553_600, metrics={"loss": 3.42, "tok_per_sec": 202_000})
     mon.log_sample(step=100, prompt="The transformer", completion=" uses attention.")
-    mon.log_text("step 100: checkpoint saved")
+    mon.log_text("step 100: eval complete | val_loss=3.38")
 ```
 
 Each run writes `run.json`, `config.json`, `metrics.jsonl`, `samples.jsonl`, and
@@ -141,7 +168,7 @@ Available now:
   RoPE, static `MLACache`, and a GQA vs MLA ablation.
 - **09 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
   zero-dependency vectorized CartPole environment with clipping and entropy ablations.
-- **10 · SFT and `−100` loss masking.** Multi-turn chat templates, masking prompt and
+- **10 · SFT and `-100` loss masking.** Multi-turn chat templates, masking prompt and
   tool-output tokens, and a masked vs unmasked SFT ablation with live Rollouts.
 - **11 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
   weight merging, preference pairs, and LoRA vs full fine-tune and `β` KL-drift ablations.
@@ -184,11 +211,14 @@ Then open http://localhost:8080 locally.
 
 ## Security
 
-The dashboard has no authentication. Its runner only executes allowlisted scripts from
-`scripts/` with validated arguments (no arbitrary shell execution), one job at a time.
-Set `READ_ONLY=1` to disable launching jobs from the UI. Bind the server to `127.0.0.1`, or to a
-private address such as a Tailscale IP when it runs on a remote GPU box. Don't expose it
-to the internet.
+The dashboard has no authentication. By default it binds to `127.0.0.1`, validates the
+`Host` header against loopback and the configured `HOST` (blocking DNS rebinding), sends
+no cross-origin CORS headers, and rejects cross-origin `POST`/`DELETE` requests. Its runner
+only executes allowlisted scripts from `scripts/` with validated arguments (no arbitrary
+shell execution), one job at a time. Generating text loads only a `model.pt` saved by a
+run under `runs/`, with a bounded prompt and sampling settings. Set `READ_ONLY=1` to
+disable launching jobs, generating text, or deleting runs from the UI. When running on a remote GPU box, bind only to a private
+address such as a Tailscale IP—don't expose it to the internet.
 
 ## Credits
 

@@ -114,7 +114,7 @@ def evaluate_dpo(
         float(stats.loss.item()),
         float(stats.margin.item()),
         float(stats.accuracy.item()),
-        float(stats.approx_kl.item()),
+        float(stats.log_ratio_drift.item()),
         reply,
     )
 
@@ -239,14 +239,14 @@ def main() -> None:
             metrics: dict[str, float] = {
                 "loss": round(float(stats.loss.item()), 4),
                 "reward_margin": round(float(stats.margin.item()), 4),
-                "kl": round(float(stats.approx_kl.item()), 4),
+                "log_ratio_drift": round(float(stats.log_ratio_drift.item()), 4),
                 "grad_norm": round(grad_norm, 4),
                 "lr": lr,
                 "tok_per_sec": round(tok_per_sec, 1),
             }
 
             if step == 1 or step % args.eval_every == 0 or step == args.steps:
-                v_loss, v_margin, v_acc, v_kl, reply = evaluate_dpo(
+                v_loss, v_margin, v_acc, v_drift, reply = evaluate_dpo(
                     policy, ref_model, tok, val_pairs, val_encoded, args.beta, cfg.seq_len, device
                 )
                 metrics["val_loss"] = round(v_loss, 4)
@@ -259,7 +259,6 @@ def main() -> None:
                     prompt=ex["prompt"],
                     completion=reply or "(empty)",
                     reward=round(v_acc, 3),
-                    kl=round(v_kl, 4),
                     advantage=round(v_margin, 3),
                     turns=[
                         {"role": "user", "content": ex["prompt"], "masked": True},
@@ -270,13 +269,14 @@ def main() -> None:
                         "lora_rank": args.lora_rank,
                         "beta": args.beta,
                         "margin": round(v_margin, 2),
+                        "drift": round(v_drift, 3),
                         "pref_acc": f"{v_acc * 100:.0f}%",
                     },
                 )
                 emit(
                     f"step={step:03d}/{args.steps} | dpo_loss={metrics['loss']:.3f} "
                     f"| val_loss={v_loss:.3f} | margin={v_margin:+.2f} "
-                    f"| pref_acc={v_acc * 100:5.1f}% | kl={v_kl:.2f}"
+                    f"| pref_acc={v_acc * 100:5.1f}% | drift={v_drift:.3f}"
                 )
 
             mon.log(step=step, tokens=total_tokens, metrics=metrics)

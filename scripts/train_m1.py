@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import time
 from contextlib import nullcontext
@@ -12,18 +13,31 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from lab.model import ModelConfig, Transformer
+from lab.model import ModelConfig, Transformer, save_model
 from lab.monitor import Monitor
 from lab.optim import build_optimizers
 
 PRESETS: dict[str, dict[str, int]] = {
-    # ~25M params: laptops, Apple Silicon MPS, 8-16 GB GPUs
+    # ~28.8M params: laptops, Apple Silicon MPS, 8-16 GB GPUs
     "tiny": dict(n_layers=6, d_model=384, n_heads=6, n_kv_heads=2, d_ff=1024, seq_len=512, batch_size=8, grad_accum=4),
     # ~114M params: RTX 3090 / 4090 / 5090 (24-32 GB VRAM)
     "small": dict(n_layers=12, d_model=768, n_heads=12, n_kv_heads=4, d_ff=2048, seq_len=1024, batch_size=16, grad_accum=4),
-    # ~310M params: 32-80 GB GPUs (RTX 5090 / A100 / H100)
+    # ~277M params: 32-80 GB GPUs (RTX 5090 / A100 / H100)
     "medium": dict(n_layers=20, d_model=1024, n_heads=16, n_kv_heads=4, d_ff=2816, seq_len=1024, batch_size=8, grad_accum=8),
 }
+
+
+def load_cached_peak_tflops(runs_dir: Path, device_name: str) -> float | None:
+    path = runs_dir / ".gpu_peak_tflops.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("device") == device_name and float(data.get("tflops", 0)) > 0:
+            return float(data["tflops"])
+    except Exception:
+        return None
+    return None
 
 
 def pick_device() -> torch.device:
@@ -171,7 +185,18 @@ def main() -> None:
     p.add_argument("--schedule", type=str, default="wsd", choices=["wsd", "cosine"])
     p.add_argument("--grad-clip", type=float, default=1.0)
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
-    p.add_argument("--peak-tflops", type=float, default=230.9, help="Measured peak TFLOPS (run scripts/bench_gpu.py)")
+    p.add_argument(
+        "--peak-tflops",
+        type=float,
+        default=None,
+        help="Measured peak TFLOPS for MFU (auto-loaded from runs/.gpu_peak_tflops.json after bench_gpu.py)",
+    )
+    p.add_argument(
+        "--save",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save the trained weights to runs/<id>/model.pt for scripts/generate.py",
+    )
     p.add_argument("--log-every", type=int, default=5)
     p.add_argument("--eval-every", type=int, default=50)
     p.add_argument("--runs-dir", type=Path, default=Path("runs"))
@@ -262,10 +287,16 @@ def main() -> None:
             if device.type == "cuda"
             else ("Apple Silicon (MPS)" if device.type == "mps" else "CPU")
         )
+        peak_tflops = args.peak_tflops or load_cached_peak_tflops(args.runs_dir, gpu_name)
         emit(
             f"device={gpu_name} | params={n_params / 1e6:.2f}M"
             + (f" (active={n_active_params / 1e6:.2f}M)" if n_active_params != n_params else "")
             + f" | attn={cfg.attn_type} | batch_tokens={batch_tokens:,}"
+            + (
+                f" | peak={peak_tflops:.1f} TFLOPS"
+                if peak_tflops
+                else " | peak=unmeasured (run scripts/bench_gpu.py for MFU)"
+            )
         )
         emit(f"preparing token shard: dataset={args.dataset} target={args.shard_tokens:,} tok")
         train_bin, val_bin = prepare_token_shard(args.data_dir, args.dataset, args.shard_tokens)
@@ -326,7 +357,7 @@ def main() -> None:
                     torch.mps.synchronize()
                 dt = max(1e-6, time.perf_counter() - t_window)
                 tok_s = window_tokens / dt
-                mfu = (tok_s * flops_per_tok) / (args.peak_tflops * 1e12) * 100.0
+                mfu = (tok_s * flops_per_tok) / (peak_tflops * 1e12) * 100.0 if peak_tflops else None
                 vram_gb = (
                     torch.cuda.max_memory_allocated() / 1024**3
                     if device.type == "cuda"
@@ -338,9 +369,10 @@ def main() -> None:
                     "grad_norm": round(grad_norm, 4),
                     "lr": optimizers[0].param_groups[0]["lr"],
                     "tok_per_sec": round(tok_s, 1),
-                    "mfu": round(mfu, 2),
                     "vram_gb": round(vram_gb, 2),
                 }
+                if mfu is not None:
+                    metrics["mfu"] = round(mfu, 2)
                 if cfg.n_experts > 1 and raw_model.last_aux_loss is not None:
                     metrics["aux_loss"] = round(float(raw_model.last_aux_loss.item()), 4)
                 if cfg.n_experts > 1 and raw_model.last_max_expert_load is not None:
@@ -365,7 +397,9 @@ def main() -> None:
                 msg = (
                     f"step={step:04d}/{args.steps} | loss={metrics['loss']:.4f}"
                     + (f" | val={metrics['val_loss']:.4f}" if "val_loss" in metrics else "")
-                    + f" | grad={grad_norm:.2f} | tok/s={tok_s / 1e3:.1f}k | mfu={mfu:.1f}% | vram={vram_gb:.1f}G"
+                    + f" | grad={grad_norm:.2f} | tok/s={tok_s / 1e3:.1f}k"
+                    + (f" | mfu={mfu:.1f}%" if mfu is not None else "")
+                    + f" | vram={vram_gb:.1f}G"
                 )
                 emit(msg)
 
@@ -373,6 +407,11 @@ def main() -> None:
                 window_tokens = 0
 
         emit(f"training complete | total_tokens={total_tokens:,}")
+
+        if args.save:
+            ckpt_path = mon.run_dir / "model.pt"
+            save_model(raw_model, ckpt_path)
+            emit(f"saved model -> {ckpt_path} ({ckpt_path.stat().st_size / 1e6:.0f} MB)")
 
 
 if __name__ == "__main__":

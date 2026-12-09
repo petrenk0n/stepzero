@@ -143,6 +143,25 @@ def test_moe_active_params_and_backward() -> None:
             assert p.grad is not None and torch.isfinite(p.grad).all(), f"Bad grad on {name}"
 
 
+def test_moe_top1_router_receives_task_gradient() -> None:
+    """With top_k=1 and aux_loss_coef=0, router must still get non-zero gradient from task loss."""
+    torch.manual_seed(13)
+    cfg = _tiny_cfg(n_experts=4, top_k=1, d_ff_expert=64, aux_loss_coef=0.0)
+    model = Transformer(cfg)
+    x = torch.randint(0, cfg.vocab_size, (2, 16))
+    y = torch.randint(0, cfg.vocab_size, (2, 16))
+    _, loss = model(x, targets=y)
+    assert loss is not None
+    loss.backward()
+
+    router_grads = [
+        p.grad.abs().sum().item()
+        for name, p in model.named_parameters()
+        if "router" in name and p.grad is not None
+    ]
+    assert router_grads and all(g > 0.0 for g in router_grads)
+
+
 def test_mla_causality_and_cache_equivalence() -> None:
     """MLA must be strictly causal and MLACache prefill+decode must match full forward pass."""
     torch.manual_seed(19)

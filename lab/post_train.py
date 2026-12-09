@@ -338,7 +338,7 @@ class DPOStats:
     rejected_reward: torch.Tensor
     margin: torch.Tensor
     accuracy: torch.Tensor
-    approx_kl: torch.Tensor
+    log_ratio_drift: torch.Tensor
 
 
 def dpo_loss(
@@ -364,21 +364,21 @@ def dpo_loss(
     rejected_r = (beta * rejected_logratios).detach()
     margin = (chosen_r - rejected_r).mean()
     accuracy = (chosen_r > rejected_r).float().mean()
-    # Per-token mean absolute log-ratio drift when lengths are provided
+    # Per-token mean absolute log-ratio shift from pi_ref (drift proxy, not exact D_KL)
     c_drift = chosen_logratios.detach().abs()
     r_drift = rejected_logratios.detach().abs()
     if chosen_lens is not None:
         c_drift = c_drift / chosen_lens.float().clamp_min(1.0)
     if rejected_lens is not None:
         r_drift = r_drift / rejected_lens.float().clamp_min(1.0)
-    approx_kl = 0.5 * (c_drift.mean() + r_drift.mean())
+    log_ratio_drift = 0.5 * (c_drift.mean() + r_drift.mean())
     return DPOStats(
         loss=loss,
         chosen_reward=chosen_r.mean(),
         rejected_reward=rejected_r.mean(),
         margin=margin,
         accuracy=accuracy,
-        approx_kl=approx_kl,
+        log_ratio_drift=log_ratio_drift,
     )
 
 
@@ -387,15 +387,14 @@ def build_preference_dataset(
     n_val: int = 80,
     seed: int = 42,
 ) -> tuple[list[dict], list[dict]]:
-    """Build clean (prompt, chosen, rejected) pairs for DPO.
+    """Build (prompt, chosen, rejected) pairs with strictly disjoint train/val topics.
 
-    Chosen replies are direct, factual, and calibrated. Rejected replies exhibit
-    classic pre-alignment failure modes: verbose filler, sycophancy, or hedging
-    without answering. Both share the same vocabulary so SFT warmup + DPO clearly
-    separates preference margins on held-out prompts.
+    Train and validation sets use non-overlapping topics and distinct prompt phrasings so
+    validation accuracy measures generalization of the preference style (concise and direct
+    over sycophantic filler) rather than memorization.
     """
     rng = random.Random(seed)
-    topics = [
+    train_topics = [
         ("RMSNorm", "divides by the root-mean-square without subtracting the mean"),
         ("QK-Norm", "normalizes Q and K before attention to stop dot-product spikes"),
         ("RoPE", "rotates Q and K pairs so dot products depend on relative distance"),
@@ -406,37 +405,54 @@ def build_preference_dataset(
         ("DPO", "optimizes preference pairs directly against a frozen reference policy"),
         ("Muon", "orthogonalizes 2D weight updates with Newton-Schulz iterations"),
         ("MLA", "compresses K and V into a narrow latent vector c_kv before caching"),
+    ]
+    val_topics = [
         ("MoE", "routes each token to only top-k experts to grow capacity at fixed FLOPs"),
         ("PPO clipping", "clamps probability ratios to [1-eps, 1+eps] to prevent collapse"),
+        ("Weight tying", "shares one matrix between input embeddings and the output lm_head"),
+        ("Grad clipping", "scales down gradients whenever their global L2 norm exceeds a cap"),
+        ("Top-p sampling", "samples only from the smallest token set covering probability p"),
+        ("WSD schedule", "warms up linearly, holds flat, and decays sharply at the end"),
     ]
-    prefixes = [
+    train_prefixes = [
         "Explain {term} in one sentence.",
         "What does {term} do?",
-        "Give a concise summary of {term}.",
         "Why do modern LLMs use {term}?",
     ]
-    bad_templates = [
+    val_prefixes = [
+        "Give a concise summary of {term}.",
+        "Define {term} briefly.",
+        "How does {term} work in one line?",
+    ]
+    train_bad = [
         "Great question! You are completely right to ask about {term}. Honestly it is super amazing and really important in many ways!",
         "Sure thing! {term} is basically a very helpful technique that makes everything way better and faster in almost every situation.",
         "Absolutely! I totally agree that {term} is fascinating, though it really depends on your perspective and many complex factors.",
     ]
+    val_bad = [
+        "What an insightful question! Everyone loves {term} because it is truly wonderful and helps in so many exciting ways!",
+        "Of course! I completely agree with you—{term} is super awesome and generally makes models much nicer overall.",
+    ]
 
-    def make_pair(idx: int) -> dict:
-        term, fact = topics[idx % len(topics)]
-        prompt = rng.choice(prefixes).format(term=term)
-        chosen = f"{term} {fact}."
-        rejected = rng.choice(bad_templates).format(term=term)
-        return {
-            "term": term,
-            "prompt": prompt,
-            "chosen": chosen,
-            "rejected": rejected,
-        }
+    def make_split(
+        n: int,
+        topics: list[tuple[str, str]],
+        prefixes: list[str],
+        bad_templates: list[str],
+    ) -> list[dict]:
+        out: list[dict] = []
+        for idx in range(n):
+            term, fact = topics[idx % len(topics)]
+            prompt = rng.choice(prefixes).format(term=term)
+            chosen = f"{term} {fact}."
+            rejected = rng.choice(bad_templates).format(term=term)
+            out.append({"term": term, "prompt": prompt, "chosen": chosen, "rejected": rejected})
+        return out
 
-    # Split disjoint prompt phrasing/seed across train & val
-    train = [make_pair(i) for i in range(n_train)]
-    val = [make_pair(n_train + i) for i in range(n_val)]
-    return train, val
+    return (
+        make_split(n_train, train_topics, train_prefixes, train_bad),
+        make_split(n_val, val_topics, val_prefixes, val_bad),
+    )
 
 
 def post_train_model_config(seq_len: int = 384) -> ModelConfig:

@@ -4,8 +4,6 @@
 
 No assumed ML background. The plots on this page run in your browser to build intuition. The experiment block at the bottom executes `scripts/train_m1.py` directly on this machine—or you can copy the command into your terminal or coding agent—and streams results live into **Metrics**, **Rollouts**, and **Logs**.
 
----
-
 ## 1. What a model is
 
 Think of a neural network as a regular function `predict(text, weights)` that has **millions of tunable numbers** inside it called **weights** (or **parameters**).
@@ -14,11 +12,9 @@ Think of a neural network as a regular function `predict(text, weights)` that ha
 - At the very start, every single weight is filled with **small random numbers**—so the model outputs pure gibberish.
 - **Training** is simply the automated process of nudging those 114 million dials until the model gets really good at predicting the next token.
 
----
-
 ## 2. The training loop
 
-Every single LLM—from a 114M model on a single GPU to a frontier model across thousands—trains by repeating the exact same **5-step loop** thousands of times:
+Every single LLM—from a 114M model on a single GPU to a frontier model across thousands—trains by repeating the same **5-step loop** thousands of times:
 
 ```mermaid
 flowchart LR
@@ -80,8 +76,6 @@ w = w - learning_rate * w.grad
 ### Step 5: Zero gradients (`optimizer.zero_grad()`)
 By default, PyTorch **adds** new gradients onto old `.grad` buffers (which is what makes gradient accumulation work). So before starting the next step, we wipe `.grad` clean.
 
----
-
 ## 3. The same loop in `scripts/train_m1.py`
 
 The core of the real training script is those same five steps:
@@ -93,8 +87,6 @@ loss.backward()                        # 3. Backprop -> fills p.grad on all 114M
 clip_grad_norm_(model.parameters(), 1) #    Safety brake if slope is too steep
 opt.step()                             # 4. Nudge all 114M weights downhill
 ```
-
----
 
 ## 4. Try it
 
@@ -110,13 +102,11 @@ loss-bowl
 linear-fit
 ```
 
-### Why confident wrong answers cost so much (`−ln(p)`)
+### Why confident wrong answers cost so much (`-ln(p)`)
 
 ```widget
 cross-entropy
 ```
-
----
 
 ## 5. Run a short training loop
 
@@ -131,7 +121,7 @@ steps: 100
 
 Once the script starts, it writes to `runs/` and streams loss, gradient norm, throughput, and generated samples live into **Metrics**, **Rollouts**, and **Logs**. You can also launch custom ablations any time with **+ New** in the Runs sidebar.
 
----
+When the run finishes it saves the trained weights to `runs/<id>/model.pt`. Open the run's **Rollouts** tab and use **Try your model** to type the start of a text and have your model continue it. After 100 steps expect mostly noise with a few real words. For readable output, start a run from **+ New** with about 700 steps and the dataset set to TinyStories (under **Ablation & advanced options**).
 
 ## 6. Check yourself
 
@@ -161,3 +151,10 @@ Once the script starts, it writes to `runs/` and streams loss, gradient norm, th
    The **learning rate (`lr`)**. When `lr` is too large, each update overshoots the bottom of the loss valley and lands higher on the opposite wall until activations and weights overflow to `NaN` (you can reproduce this directly in the Loss Bowl widget above by setting `lr >= 1.0`).
 
    </details>
+
+## Further reading
+
+- Andrej Karpathy, [The spelled-out intro to neural networks and backpropagation](https://www.youtube.com/watch?v=VMj-3S1tku0). Builds backprop from scratch in about 100 lines.
+- 3Blue1Brown, [Neural networks](https://www.3blue1brown.com/topics/neural-networks). The best visual explanation of gradient descent and backpropagation.
+- Andrej Karpathy, [A Recipe for Training Neural Networks](https://karpathy.github.io/2019/04/25/recipe/). How to debug training when the loss looks wrong.
+- Sebastian Raschka, [LLMs-from-scratch](https://github.com/rasbt/LLMs-from-scratch). The code for the book this project builds on.

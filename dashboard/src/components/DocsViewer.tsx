@@ -40,13 +40,13 @@ function ensureMermaidTheme(dark: boolean) {
     theme: "base",
     themeVariables: dark
       ? {
-          background: "#0a0a0a",
-          primaryColor: "#111111",
+          background: "#181818",
+          primaryColor: "#202020",
           primaryTextColor: "#ededed",
-          primaryBorderColor: "#333333",
-          lineColor: "#666666",
-          secondaryColor: "#1a1a1a",
-          tertiaryColor: "#0a0a0a",
+          primaryBorderColor: "#3a3a3a",
+          lineColor: "#707070",
+          secondaryColor: "#242424",
+          tertiaryColor: "#181818",
           fontFamily: '"Geist Variable", -apple-system, sans-serif',
           fontSize: "13px",
         }
@@ -515,6 +515,16 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
       ),
       li: ({ children }) => <li className="leading-relaxed">{annotateGlossary(children, glossaryIndex)}</li>,
       hr: () => <hr className="my-6 border-border/70" />,
+      a: ({ href, children }) => (
+        <a
+          href={href}
+          target={href?.startsWith("http") ? "_blank" : undefined}
+          rel="noreferrer"
+          className="text-link underline decoration-link/40 underline-offset-4 hover:decoration-link"
+        >
+          {children}
+        </a>
+      ),
       strong: ({ children }) => (
         <strong className="font-semibold text-foreground">
           {annotateGlossary(children, glossaryIndex)}

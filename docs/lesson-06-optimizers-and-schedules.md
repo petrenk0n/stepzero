@@ -4,8 +4,6 @@
 
 Once backpropagation fills `.grad` on all 114M weights, the **optimizer** decides how to turn those gradients into weight updates, and the **learning-rate schedule** decides how large those steps are over the course of a run. Swapping from `AdamW` to `Muon` is one of the highest-leverage changes in modern small-to-medium LLM pretraining.
 
----
-
 ## 1. AdamW: adaptive step sizes per weight
 
 Plain gradient descent (`w = w - lr * g`) uses the same learning rate for every weight in the network. That struggles on Transformers because rare token embeddings, attention projections, and layer norms have vastly different gradient scales.
@@ -16,8 +14,6 @@ Plain gradient descent (`w = w - lr * g`) uses the same learning rate for every 
 - **Decoupled weight decay (`0.1`):** gently pulls 2-D weight matrices toward zero to prevent weights from growing unboundedly, while **skipping** 1-D norms and embeddings (`no_decay` in `build_optimizers`).
 
 The catch: storing `m` and `v` in `FP32` costs **`8` bytes per parameter** (`~913 MB` for a 114M model), and AdamW treats every scalar inside a weight matrix independently—ignoring the fact that attention and MLP weights act as **2-D linear operators**.
-
----
 
 ## 2. Muon: orthogonalizing 2-D weight updates
 
@@ -54,8 +50,6 @@ flowchart LR
 
 Muon also stores only **one** momentum buffer per weight (`4N` bytes vs AdamW's `8N`), so it uses slightly **less** VRAM while converging noticeably faster.
 
----
-
 ## 3. Learning-rate schedules: `WSD` vs `Cosine`
 
 Keeping one constant learning rate from step 0 to the end doesn't work:
@@ -86,11 +80,9 @@ def get_lr_mult(step: int, total_steps: int, warmup_steps: int, schedule: str) -
 lr-schedule-lab
 ```
 
----
-
 ## 4. Run the `AdamW` vs `Muon` ablation
 
-Run the exact same 114M (or `tiny`) model on the same data shard and seed twice, changing only `--optim`:
+Run the same 114M (or `tiny`) model on the same data shard and seed twice, changing only `--optim`:
 
 ```run
 kind: train_m1
@@ -107,11 +99,9 @@ steps: 200
 ```
 
 Select both runs in the sidebar and compare:
-- **Metrics → Validation loss & Training loss:** watch how quickly `Muon` pulls ahead of `AdamW` on the exact same token budget (on a 200-step `small` run, Muon typically finishes `~0.5` lower in validation loss).
+- **Metrics → Validation loss & Training loss:** watch how quickly `Muon` pulls ahead of `AdamW` on the same token budget (on a 200-step `small` run, Muon typically finishes `~0.5` lower in validation loss).
 - **Metrics → Peak VRAM:** Muon uses slightly less memory because it keeps one momentum buffer instead of two.
 - **Config:** verify `optim.name` is the only difference. (You can also test `WSD` vs `Cosine` by opening **+ New → Ablation & advanced options → LR schedule**.)
-
----
 
 ## 5. Check yourself
 
@@ -120,7 +110,7 @@ Select both runs in the sidebar and compare:
    <details>
    <summary>Show answer</summary>
 
-   `RMSNorm` weights are 1-D vectors (you can't orthogonalize a 1-D tensor), and `tok_emb` / `lm_head` receive sparse per-token gradients where different vocabulary tokens update at wildly different frequencies—so AdamW's per-parameter adaptive scaling works much better for them, while Muon shines on dense 2-D hidden block projections.
+   `RMSNorm` weights are 1-D vectors (you can't orthogonalize a 1-D tensor). `tok_emb` receives sparse per-token lookup gradients, and although `lm_head` receives dense gradients across the full vocabulary, its rows still update with heavily Zipf-skewed token frequencies—so AdamW's per-parameter adaptive scaling works much better for both, while Muon shines on 2-D hidden block projections.
 
    </details>
 
@@ -141,3 +131,12 @@ Select both runs in the sidebar and compare:
    **`8 GB`** (`2` tensors × `4` bytes per `FP32` float × `10^9` parameters = `8 × 10^9` bytes)—before counting weights, gradients, or activations.
 
    </details>
+
+## Further reading
+
+- Loshchilov and Hutter, [Decoupled Weight Decay Regularization](https://arxiv.org/abs/1711.05101). The AdamW paper.
+- Keller Jordan, [Muon: An optimizer for hidden layers in neural networks](https://kellerjordan.github.io/posts/muon/). The original write-up, with the Newton-Schulz derivation.
+- Liu et al., [Muon is Scalable for LLM Training](https://arxiv.org/abs/2502.16982). Muon tested at larger scale.
+- Hägele et al., [Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations](https://arxiv.org/abs/2405.18392). The case for constant learning rate plus a short decay over cosine.
+- Keller Jordan, [modded-nanogpt](https://github.com/KellerJordan/modded-nanogpt). The speedrun where many of these tricks were tested.
+- Google Research, [Deep Learning Tuning Playbook](https://github.com/google-research/tuning_playbook).

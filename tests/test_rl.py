@@ -15,12 +15,50 @@ def test_vector_cartpole_shapes_and_reset() -> None:
     # Always push right -> pole eventually falls and triggers auto-reset
     finished_total = 0
     for _ in range(100):
-        obs, rew, term, finished = env.step(torch.ones(8, dtype=torch.long))
+        obs, rew, term, trunc, final_obs, finished = env.step(torch.ones(8, dtype=torch.long))
         assert obs.shape == (8, 4)
+        assert final_obs.shape == (8, 4)
         assert rew.shape == (8,)
         assert term.shape == (8,)
+        assert trunc.shape == (8,)
         finished_total += len(finished)
     assert finished_total > 0
+
+
+def test_vector_cartpole_truncation_returns_pre_reset_final_obs() -> None:
+    """Hitting MAX_STEPS must set truncated=1, terminated=0, and preserve pre-reset final_obs."""
+    env = VectorCartPole(n_envs=2, device=torch.device("cpu"), seed=0)
+    env.state = torch.tensor([[0.5, 0.0, 0.01, 0.0], [0.5, 0.0, 0.01, 0.0]])
+    env.ep_len = torch.tensor([VectorCartPole.MAX_STEPS - 1, 0])
+
+    obs, _, term, trunc, final_obs, finished = env.step(torch.ones(2, dtype=torch.long))
+    assert term[0].item() == 0.0
+    assert trunc[0].item() == 1.0
+    assert trunc[1].item() == 0.0
+    assert finished == [VectorCartPole.MAX_STEPS]
+    # Env 0 was reset to [-0.05, 0.05], while final_obs preserves the pre-reset x ~ 0.5
+    assert abs(final_obs[0, 0].item() - 0.5) < 0.05
+    assert abs(obs[0, 0].item()) <= 0.05
+
+
+def test_evaluate_policy_counts_first_episode_per_env() -> None:
+    """Short failing episodes in some envs must not crowd out surviving envs."""
+    from scripts.train_ppo import evaluate_policy
+
+    class HalfBalancedPolicy:
+        def actor(self, obs: torch.Tensor) -> torch.Tensor:
+            # First half balances via pole angle + angular velocity; second half always pushes right
+            n = obs.size(0)
+            logits = torch.zeros((n, 2), device=obs.device)
+            half = n // 2
+            balance_right = (obs[:half, 2] + 0.1 * obs[:half, 3]) > 0
+            logits[:half, 1] = torch.where(balance_right, 1.0, -1.0)
+            logits[half:, 1] = 1.0
+            return logits
+
+    mean_ret, solved_rate = evaluate_policy(HalfBalancedPolicy(), torch.device("cpu"), episodes=16)  # type: ignore[arg-type]
+    assert solved_rate == 0.5
+    assert mean_ret > 250.0
 
 
 def test_compute_gae_exact_values() -> None:

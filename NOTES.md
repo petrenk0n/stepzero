@@ -1,6 +1,6 @@
 # StepZero Lab Notebook
 
-Log every experiment in 5 lines: **hypothesis → config delta → curves / MFU / VRAM → what surprised you**.
+Log every experiment in a few lines: **hypothesis → config delta → curves / MFU / VRAM → what surprised you**.
 
 ## Hardware baseline
 
@@ -17,7 +17,8 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 05) a
 - [ ] **Lesson 04 (`bench_kv_cache.py`):** Measure prefill vs decode tok/s and confirm exact cached/uncached match
 - [ ] **Lesson 05 (`torch.compile on vs off`):** `--compile` vs `--no-compile` — compare throughput and MFU after warmup
 - [ ] **Lesson 06 (`AdamW vs Muon`):** `--optim muon`, same steps and seed — compare val loss and convergence speed
-- [ ] **Longer run (optional):** 1,500–3,000 steps — watch coherent English emerge in **Rollouts**
+- [ ] **First model you can try (`TinyStories`):** `--preset tiny --dataset tinystories --steps 700` — then open the run's **Rollouts** tab and use **Try your model** (or `scripts/generate.py --run <id>`) to have it continue a story
+- [ ] **Longer run (optional):** 1,500–3,000 steps on FineWeb-Edu — watch coherent English emerge in **Rollouts**
 
 ## Milestone 2: Frontier architectures
 
@@ -35,7 +36,7 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 05) a
 
 - [ ] **Lesson 10 (`SFT masked vs unmasked`):** `scripts/train_sft.py` with default `-100` masking vs `--no-mask-prompt` — compare assistant-only `val_loss`, exact-match `pass_at_1`, and masked Rollouts
 - [ ] **Lesson 11 (`LoRA vs Full-FT DPO`):** `scripts/train_dpo.py --lora-rank 8` vs `--lora-rank 0` — compare `reward_margin`, `pass_at_1`, and trainable parameter count
-- [ ] **Lesson 11 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `kl` drift when the reference tether weakens
+- [ ] **Lesson 11 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `log_ratio_drift` climb when the reference tether weakens
 
 ## Planned roadmap (upcoming lessons)
 

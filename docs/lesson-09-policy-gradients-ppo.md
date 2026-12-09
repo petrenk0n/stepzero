@@ -4,9 +4,7 @@
 
 Every lesson so far trained models with **supervised learning**: we had exact ground-truth target tokens `y` and told the model *"make `p(y)` higher."* In **Reinforcement Learning (RL)**, nobody hands you the right answer—you only get a scalar **reward** telling you whether an entire trajectory succeeded or failed.
 
-Mastering **PPO (Proximal Policy Optimization)** on a 5-second physics environment (`VectorCartPole`) gives you the exact mathematical engine behind modern LLM post-training (**RLHF** and **GRPO** in Milestone 4).
-
----
+Mastering **PPO (Proximal Policy Optimization)** on a 5-second physics environment (`VectorCartPole`) builds the mathematical foundation for modern LLM post-training (**RLHF** and **GRPO**, planned for Lesson 12).
 
 ## 1. How RL maps directly onto LLMs
 
@@ -27,11 +25,9 @@ flowchart LR
     P -->|"updated policy π_new"| E
 ```
 
----
-
 ## 2. Advantages and GAE (`compute_gae`)
 
-Raw rewards are too noisy for clean updates. Suppose every episode gets `+50` reward—an action from a `+52` episode should be reinforced, while an action from a `+20` episode should be discouraged, even though `+20` is still positive!
+Raw rewards are too noisy for clean updates. Suppose every episode gets `+50` reward—an action from a `+52` episode should be reinforced, while an action from a `+20` episode should be discouraged, even though `+20` is still positive.
 
 That's why policy gradients weight updates by the **Advantage (`A_t`)**: *how much better was this action than what our critic `V(s_t)` expected?*
 - **`A_t > 0`:** better than expected → increase `log π(a_t | s_t)`.
@@ -53,8 +49,6 @@ for t in reversed(range(steps)):
 ```
 
 Setting `gae_lambda = 0.95` propagates delayed consequences cleanly backward across dozens of steps while keeping gradient variance low.
-
----
 
 ## 3. Why PPO clips the probability ratio
 
@@ -88,13 +82,11 @@ Look closely at what `torch.max` (minimizing the negated objective) does:
 - If **`A < 0`** (bad action) and `r` drops below `1 - ε` (`0.80`), the objective also flattens out—refusing to zero out an action too violently.
 - **`- ent_coef * ent_loss` (Entropy Bonus):** gently rewards keeping token/action probabilities spread out so the policy keeps exploring instead of locking onto a mediocre habit early.
 
-You will see this **exact same `ratio` + `clamp(1 - eps, 1 + eps)` formula** again when we build **GRPO** for LLMs in Milestone 4.
+You will see this same `ratio` + `clamp(1 - eps, 1 + eps)` formula again when we build **GRPO** for LLMs in the upcoming Lesson 12.
 
 ```widget
 ppo-clip-lab
 ```
-
----
 
 ## 4. Run the PPO clipping & entropy ablations
 
@@ -134,8 +126,6 @@ Select all three runs in the sidebar and inspect:
 - **Metrics → RL diagnostics:** compare **Verifier reward** (`0 → 1.0`, normalized `return / 500`), **Response / episode length** (`0 → 500` steps), **KL divergence**, **Policy entropy**, and **PPO clip fraction**.
 - **Rollouts:** see greedy evaluation checkpoints progress from falling immediately to holding the pole upright for all `500` steps.
 
----
-
 ## 5. Check yourself
 
 1. **Why clipping flattens the gradient:** Suppose an action has positive advantage `A = +1.5`, `clip_eps = 0.2`, and after one minibatch step the probability ratio is `r = 1.35`. What is the PPO policy gradient with respect to `r` for this sample?
@@ -164,3 +154,11 @@ Select all three runs in the sidebar and inspect:
    **Policy / entropy collapse:** the policy drifted too far from the previous distribution (`KL` spike) and became overly deterministic (`entropy → 0`), locking onto a narrow suboptimal behavior and stopping exploration. Lowering the learning rate, tightening `clip_eps` / adding a KL penalty, or increasing `ent_coef` prevents this.
 
    </details>
+
+## Further reading
+
+- OpenAI, [Spinning Up in Deep RL](https://spinningup.openai.com/en/latest/). The clearest introduction to policy gradients.
+- Schulman et al., [Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347) and [Generalized Advantage Estimation](https://arxiv.org/abs/1506.02438).
+- Huang et al., [The 37 Implementation Details of PPO](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/). The small details that decide whether PPO works.
+- Lilian Weng, [Policy Gradient Algorithms](https://lilianweng.github.io/posts/2018-04-08-policy-gradient/).
+- Costa Huang, [CleanRL](https://github.com/vwxyzjn/cleanrl). Single-file reference implementations.

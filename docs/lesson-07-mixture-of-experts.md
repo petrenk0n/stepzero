@@ -4,11 +4,9 @@
 
 In a dense Transformer, every token runs through **100% of the weights**—so doubling the model's knowledge doubles both training FLOPs and inference latency. **Mixture-of-Experts (MoE)** breaks that coupling: you replace each layer's single large SwiGLU MLP with `E` smaller expert MLPs and let a learned **router** pick only the top `k` experts for each token.
 
----
-
 ## 1. Active vs total parameters
 
-Remember from Lesson 01 that ~75% of a Transformer block's weights live in the SwiGLU MLP. MoE swaps that single MLP for a bank of experts (for example, `n_experts = 8`, `top_k = 2`), sizing each expert's hidden width to `d_ff / top_k` so each token still executes the **exact same active FLOPs** as the dense baseline while accessing **`4×` more MLP capacity**:
+Remember from Lesson 01 that ~75% of a Transformer block's weights live in the SwiGLU MLP. MoE swaps that single MLP for a bank of experts (for example, `n_experts = 8`, `top_k = 2`), sizing each expert's hidden width to `d_ff / top_k` so each token still executes the **same active FLOPs** as the dense baseline while accessing **`4×` more MLP capacity**:
 
 ```mermaid
 flowchart LR
@@ -26,8 +24,6 @@ On our `small` preset (`12` layers, `d_model = 768`):
 
 That's why modern frontier models (DeepSeek-V3 671B / 37B active, Qwen3-MoE, Mixtral) can hold massive world knowledge while staying fast to serve—the tradeoff is **VRAM**, because all `E` experts still have to live in memory even when only `k` run per token.
 
----
-
 ## 2. Inside `MoELayer` (`lab/model.py`)
 
 Here is the complete forward pass of `MoELayer` in `lab/model.py`:
@@ -36,7 +32,10 @@ Here is the complete forward pass of `MoELayer` in `lab/model.py`:
 logits = self.router(x_flat)  # (N, E)
 probs = F.softmax(logits.float(), dim=-1)
 topk_probs, topk_idx = torch.topk(probs, self.top_k, dim=-1)  # (N, K)
-topk_weights = (topk_probs / topk_probs.sum(dim=-1, keepdim=True)).to(x.dtype)
+if self.top_k == 1:
+    topk_weights = topk_probs.to(x.dtype)
+else:
+    topk_weights = (topk_probs / topk_probs.sum(dim=-1, keepdim=True)).to(x.dtype)
 
 # Switch load-balancing loss: E * sum(f_i * P_i); equals 1.0 under uniform routing
 counts = torch.bincount(topk_idx.reshape(-1), minlength=self.n_experts).float()
@@ -54,10 +53,8 @@ for e, expert in enumerate(self.experts):
 ```
 
 Two details are easy to miss:
-- **Renormalizing `topk_weights`:** after keeping only the top `k` probabilities, we divide by their sum so the chosen experts' weights add to `1.0`—otherwise the MLP output scale shrinks by `k / E`.
+- **Renormalizing `topk_weights`:** after keeping only the top `k` probabilities, we divide by their sum so the chosen experts' weights add to `1.0`—otherwise the MLP output shrinks by the sum of the kept probabilities, which is less than `1`. (With `top_k = 1` the code skips this step: dividing one weight by itself always gives `1`, which would cut the router off from the language-model loss.)
 - **Why `eval` ignores `aux_loss`:** during training, `Transformer.forward()` adds `aux_loss_coef * aux_mean` to the loss to guide the router. During validation (`eval_val_loss`), it computes pure cross-entropy so `val_loss` stays apples-to-apples comparable against dense models.
-
----
 
 ## 3. Expert collapse and the load-balancing loss
 
@@ -82,11 +79,9 @@ $$
 moe-router
 ```
 
----
-
 ## 4. Run the Dense vs MoE & collapse ablation
 
-Run three `150`-step comparisons on the exact same data and seed:
+Run three `150`-step comparisons on the same data and seed:
 1. **Dense baseline** (`114M` active / `114M` total on `small`),
 2. **Balanced 8-expert, top-2 MoE** (`aux_loss_coef = 0.01`),
 3. **Unbalanced MoE** (`aux_loss_coef = 0.0` — watch `expert_max_load` climb as routing collapses).
@@ -123,8 +118,6 @@ Overlay all three in **Metrics** and inspect:
 - **MoE load-balance loss (`aux_loss`) & Busiest expert share (`expert_max_load`):** watch `m2-moe-8e-k2` hold near uniform (`1 / 8 = 0.125`) while `m2-moe-no-aux` drifts upward.
 - **Config:** check `model.params_m` vs `model.active_params_m`.
 
----
-
 ## 5. Check yourself
 
 1. **Why MoE still needs more VRAM:** An 8-expert, top-2 MoE runs only 25% of its MLP weights per token. Why does it still take significantly more GPU VRAM than the matched-FLOPs dense baseline?
@@ -153,3 +146,10 @@ Overlay all three in **Metrics** and inspect:
    The router is a tiny, highly rectangular gate (`d_model × n_experts`, e.g. `768 × 8`) whose columns directly compete via softmax to balance traffic across experts. Orthogonalizing its update with Muon distorts those relative gate scales; keeping it on AdamW preserves smooth, stable routing.
 
    </details>
+
+## Further reading
+
+- Fedus et al., [Switch Transformers](https://arxiv.org/abs/2101.03961). Top-1 routing and the load-balancing loss used in this lesson.
+- DeepSeek, [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437). A production MoE model.
+- Wang et al., [Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts](https://arxiv.org/abs/2408.15664). Balancing with a per-expert bias instead of an extra loss.
+- Hugging Face, [Mixture of Experts Explained](https://huggingface.co/blog/moe). A readable overview with history.

@@ -105,9 +105,12 @@ def test_dpo_loss_math_and_sequence_logprobs() -> None:
     assert better.margin.item() > 0.0
     assert math.isclose(better.accuracy.item(), 1.0, abs_tol=1e-6)
 
-    # sequence_logprobs ignores -100 positions cleanly
+    # sequence_logprobs ignores -100 positions cleanly & train/val topics are strictly disjoint
     tok = ByteChatTokenizer()
-    train_pairs, _ = build_preference_dataset(n_train=4, n_val=2, seed=1)
+    train_pairs, val_pairs = build_preference_dataset(n_train=20, n_val=12, seed=1)
+    assert {p["term"] for p in train_pairs}.isdisjoint({p["term"] for p in val_pairs})
+    assert {p["prompt"] for p in train_pairs}.isdisjoint({p["prompt"] for p in val_pairs})
+    assert {p["chosen"] for p in train_pairs}.isdisjoint({p["chosen"] for p in val_pairs})
     inp, tgt = tok.encode_conversation(
         [{"role": "user", "content": train_pairs[0]["prompt"]}, {"role": "assistant", "content": train_pairs[0]["chosen"]}],
         mask_non_assistant=True,
@@ -119,3 +122,4 @@ def test_dpo_loss_math_and_sequence_logprobs() -> None:
     assert sum_logp.shape == (1,)
     assert counts.item() == sum(1 for t in tgt if t != -100)
     assert sum_logp.item() < 0.0
+    assert better.log_ratio_drift.item() > 0.0

@@ -8,6 +8,7 @@
     "dev:ui": "vite",
     "dev:api": "bun run server.ts",
     "build": "tsc -b && vite build",
+    "test": "bun test",
     "start": "bun run server.ts --prod"
   },
   "dependencies": {

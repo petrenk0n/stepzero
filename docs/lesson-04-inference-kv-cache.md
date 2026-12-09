@@ -2,9 +2,7 @@
 
 **Files:** `lab/model.py` (`KVCache`, `Transformer.generate`), `scripts/bench_kv_cache.py`
 
-Training and inference run the exact same Transformer math, but their hardware bottlenecks are opposites. Understanding why generation splits into **prefill** and **decode**—and how `KVCache` works—explains why GQA exists, why long contexts slow down, and how sampling controls model output.
-
----
+Training and inference run the same Transformer math, but their hardware bottlenecks are opposites. Understanding why generation splits into **prefill** and **decode**—and how `KVCache` works—explains why GQA exists, why long contexts slow down, and how sampling controls model output.
 
 ## 1. Two phases of generation: prefill vs decode
 
@@ -19,8 +17,6 @@ flowchart LR
 
 - **Prefill (parallel, compute-bound):** all `T` prompt tokens run through the model at once in a single batched matrix multiply, just like a training forward pass. GPU Tensor Cores stay saturated, throughput is thousands of tokens per second, and this phase determines **time to first token (TTFT)**.
 - **Decode (sequential, memory-bandwidth-bound):** because token `t + 1` depends on token `t`, generation produces **one token per forward pass**. For each single token, the GPU still has to stream every weight matrix and the entire KV cache out of VRAM—spending most of its time waiting on memory bandwidth rather than doing math.
-
----
 
 ## 2. How `KVCache` works (`lab/model.py`)
 
@@ -48,9 +44,7 @@ Two subtle details in `Transformer.forward()` make cached decode mathematically 
 1. **RoPE offset:** `pos_offset = kv_cache.pos` slices `rope_cos[pos_offset : pos_offset + t]`. Without that offset, every decoded token would be rotated as if it were position `0`, producing gibberish.
 2. **Causal flag during single-token decode:** during decode (`t == 1`), the single new Query token is already at the latest position and is allowed to attend to *all* cached Keys `0..pos`, so `is_causal` is `False` (whereas prefill with `t > 1` keeps `is_causal=True`).
 
-We enforce bit-for-bit equivalence between cached prefill+decode and an uncached forward pass directly in `tests/test_model.py`.
-
----
+We verify numerical equivalence (within `1e-4`–`1e-5` floating-point tolerance) between cached prefill+decode and an uncached forward pass directly in `tests/test_model.py`.
 
 ## 3. Temperature and top-p sampling
 
@@ -84,7 +78,7 @@ $$
 kv-sampling
 ```
 
----
+To feel these settings on a real model, open the **Rollouts** tab of any finished pretraining run and use **Try your model**. Generate from the same prompt at temperature `0.2` and then `1.3`, then lower top-p to `0.5`, and compare how repetitive or scattered the text gets.
 
 ## 4. Benchmark KV cache on your hardware
 
@@ -98,8 +92,6 @@ preset: small
 Notice two things in the output:
 - **Prefill tok/s is much higher than decode tok/s** — even with `KVCache`, decode is limited by reading weights + cache from VRAM once per token.
 - **Exact match: PASS** — `KVCache` is a pure systems optimization; it does not approximate or change the model's predictions.
-
----
 
 ## 5. Check yourself
 
@@ -126,6 +118,12 @@ Notice two things in the output:
    <details>
    <summary>Show answer</summary>
 
-   If the #1 most probable token already has probability `0.95` and `top_p = 0.90`, `cum_probs > top_p` would mask out **every** token (including the top one!) and divide by zero. Subtracting `sorted_probs` checks the cumulative probability *before* adding each token, guaranteeing the top token and the boundary token that crosses `top_p` are always kept.
+   If the #1 most probable token already has probability `0.95` and `top_p = 0.90`, `cum_probs > top_p` would mask out **every** token (including the top one) and divide by zero. Subtracting `sorted_probs` checks the cumulative probability *before* adding each token, guaranteeing the top token and the boundary token that crosses `top_p` are always kept.
 
    </details>
+
+## Further reading
+
+- kipply, [Transformer Inference Arithmetic](https://kipp.ly/transformer-inference-arithmetic/). Works out KV-cache size and why decode is memory-bound.
+- Holtzman et al., [The Curious Case of Neural Text Degeneration](https://arxiv.org/abs/1904.09751). The paper that introduced top-p (nucleus) sampling.
+- Andrej Karpathy, [nanochat](https://github.com/karpathy/nanochat). A compact end-to-end stack with its own inference engine and KV cache.

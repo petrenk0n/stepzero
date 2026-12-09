@@ -1,7 +1,7 @@
 [project]
 name = "stepzero"
 version = "0.1.0"
-description = "StepZero — an agentic-first, visual local LLM training lab."
+description = "Train small LLMs on your own hardware, with lessons and a live dashboard."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

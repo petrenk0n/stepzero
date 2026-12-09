@@ -55,6 +55,7 @@ export interface RunDetail {
   metrics: MetricPoint[];
   samples: SampleEntry[];
   logs: string[];
+  hasModel?: boolean;
 }
 
 export interface GpuStatus {
