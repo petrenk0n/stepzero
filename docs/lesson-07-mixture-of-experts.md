@@ -68,13 +68,13 @@ Without a balancing term, MoE routers suffer from a rich-get-richer feedback loo
 
 The **Switch Transformer auxiliary loss** breaks that loop:
 
-```text
-aux_loss = E × Σ_i (f_i × P_i)
-```
+$$
+\mathcal{L}_{\text{aux}} = E \sum_{i=1}^{E} f_i \, P_i
+$$
 
-- `f_i` is the actual fraction of tokens routed to expert `i`.
-- `P_i` is the average router probability assigned to expert `i`.
-- Under perfectly uniform routing (`f_i = P_i = 1/E`), `aux_loss = E × E × (1/E²) = 1.0`. If routing collapses onto one expert (`f_0 ≈ 1, P_0 ≈ 1`), `aux_loss` shoots up toward `E` (`8.0`), penalizing the router directly through `P_i`.
+- $f_i$ is the actual fraction of tokens routed to expert $i$.
+- $P_i$ is the average router probability assigned to expert $i$.
+- Under perfectly uniform routing ($f_i = P_i = 1/E$), $\mathcal{L}_{\text{aux}} = E \cdot E \cdot (1/E^2) = 1.0$. If routing collapses onto one expert ($f_0 \approx 1, P_0 \approx 1$), $\mathcal{L}_{\text{aux}}$ shoots up toward $E$ (`8.0`), penalizing the router directly through $P_i$.
 
 *(Note: some newer frontier models like DeepSeek-V3 replace `aux_loss` with an auxiliary-loss-free dynamic router bias—adjusting a tiny per-expert bias term after each step rather than adding a gradient term to the loss.)*
 

@@ -13,7 +13,13 @@ For each token vector `x` in the residual stream, attention projects it into thr
 - **Key (`K`):** what this token advertises to other tokens.
 - **Value (`V`):** the information this token passes forward if selected.
 
-Each token at position `m` scores every earlier token `n <= m` using the scaled dot product `Q_m · K_n / sqrt(head_dim)`, runs `softmax` over those scores to turn them into weights summing to `1`, and returns the weighted sum of `V_n`. The **causal mask** (`n <= m`) prevents a token from peeking at future tokens during training.
+Each token at position $m$ scores every earlier token $n \le m$ using the scaled dot product, applies softmax to turn those scores into weights summing to $1$, and returns the weighted sum of $V$:
+
+$$
+\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q K^\top}{\sqrt{d_k}} + M_{\text{causal}}\right) V
+$$
+
+The **causal mask** ($M_{\text{causal}}$ sets future positions $n > m$ to $-\infty$) prevents a token from peeking ahead during training.
 
 Here is the exact path inside `GroupedQueryAttention.forward()` (`lab/model.py`):
 
@@ -50,7 +56,13 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
 ```
 
 Why rotation works so well:
-- **Exact relative distance:** when `Q` at position `m` is rotated by `m·ω` and `K` at position `n` is rotated by `n·ω`, their dot product depends **only on `(m - n)`** (we assert this directly in `tests/test_model.py`). Token 10 attending to token 7 sees the exact same geometric relationship as token 500 attending to token 497.
+- **Exact relative distance:** when $Q$ at position $m$ is rotated by $m\omega$ and $K$ at position $n$ is rotated by $n\omega$, their inner product depends **only on $(m - n)$** (asserted directly in `tests/test_model.py`):
+
+$$
+\langle R_m q,\; R_n k \rangle = q^\top R_{n - m} k
+$$
+
+  Token 10 attending to token 7 sees the exact same geometric relationship as token 500 attending to token 497.
 - **Multi-scale clocks:** early pairs rotate quickly (`ω ≈ 1`, sharp local syntax over 1–5 tokens), while later pairs rotate slowly (`ω ≈ 1/10000`, coarse long-range document structure).
 - **Zero extra parameters:** `rope_cos` and `rope_sin` are deterministic buffers—nothing to learn or store in checkpoints.
 

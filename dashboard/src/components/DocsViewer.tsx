@@ -1,3 +1,4 @@
+import "katex/dist/katex.min.css";
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,8 +14,10 @@ import mermaid from "mermaid";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { Children, isValidElement, memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import { LessonRunner } from "@/components/LessonRunner";
 import { LessonWidget } from "@/components/LessonWidgets";
 import type { DocEntry } from "@/lib/types";
@@ -708,8 +711,8 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
 
             <div className="text-[15px] leading-7 text-foreground/90">
               <Markdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRaw]}
+                remarkPlugins={[remarkGfm, remarkMath]}
+                rehypePlugins={[rehypeRaw, rehypeKatex]}
                 components={markdownComponents}
               >
                 {renderedContent}

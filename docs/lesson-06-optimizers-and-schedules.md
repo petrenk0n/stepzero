@@ -23,7 +23,11 @@ The catch: storing `m` and `v` in `FP32` costs **`8` bytes per parameter** (`~91
 
 When a 2-D weight matrix receives a gradient `G`, most of the update's energy often concentrates in just one or two dominant directions (singular vectors), while the other directions barely move.
 
-**Muon** (MomentUm Orthogonalized by Newton-Schulz) takes the Nesterov momentum matrix `G` and applies **5 steps of a 5th-order Newton-Schulz polynomial** (`zeropower_via_newtonschulz5` in `lab/optim.py`) to push all nonzero singular values toward `1`—turning the update into a roughly orthogonal matrix so every direction updates cleanly:
+**Muon** (MomentUm Orthogonalized by Newton-Schulz) takes the Nesterov momentum matrix $G$ and applies **5 iterations of a 5th-order Newton-Schulz polynomial** (`zeropower_via_newtonschulz5` in `lab/optim.py`) to push all nonzero singular values toward $1$—turning the update into a roughly orthogonal matrix so every direction updates cleanly:
+
+$$
+X_{k+1} = a X_k + b (X_k X_k^\top) X_k + c (X_k X_k^\top)^2 X_k, \qquad (a, b, c) = (3.4445,\; -4.7750,\; 2.0315)
+$$
 
 ```python
 def zeropower_via_newtonschulz5(g: torch.Tensor, steps: int = 5) -> torch.Tensor:

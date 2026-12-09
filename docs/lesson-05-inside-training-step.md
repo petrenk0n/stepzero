@@ -91,11 +91,11 @@ In standard eager PyTorch, every small operation (`RMSNorm`, `RoPE`, `SiLU`, res
 
 To measure whether your GPU is actually doing useful math—not just stalling on Python or memory bandwidth—we log **MFU (Model FLOPs Utilization)**:
 
-```text
-MFU = (tokens_per_sec × flops_per_token) / measured_peak_tflops
-```
+$$
+\text{MFU} = \frac{\text{tokens/sec} \times \left(6 N_{\text{non-emb}} + 12 L H D T\right)}{\text{Peak Hardware FLOPs/sec}}
+$$
 
-In `lab/model.py`, `flops_per_token()` uses the PaLM/Chinchilla formula `6·N_non_emb + 12·L·H·D·T`, and `scripts/bench_gpu.py` measures your GPU's real compiled BF16 GEMM ceiling so MFU reflects real hardware headroom (`35–55%` on a single GPU is strong).
+In `lab/model.py`, `flops_per_token()` computes that exact PaLM/Chinchilla numerator, and `scripts/bench_gpu.py` measures your GPU's real compiled BF16 GEMM ceiling so MFU reflects real hardware headroom (`35–55%` on a single GPU is strong).
 
 ```widget
 training-step-lab

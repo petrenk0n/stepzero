@@ -85,9 +85,12 @@ loss = F.cross_entropy(
 ```
 
 ### Why every LLM starts at loss ≈ `ln(vocab_size)`
-At step 0, weights are random, so the model assigns roughly equal probability `1 / 50,304` to every token in the vocabulary.
-Cross-entropy loss is `-ln(p_correct)`:
-- `-ln(1 / 50,304) = ln(50,304) ≈ 10.83`.
+At step 0, weights are random, so the model assigns roughly equal probability $1 / V$ to every token in the vocabulary ($V = 50{,}304$):
+
+$$
+\mathcal{L}_0 = -\ln\!\left(\frac{1}{V}\right) = \ln(50{,}304) \approx 10.83
+$$
+
 - **Sanity check:** If you launch a brand-new pretraining run and step-0 loss is `2.0` or `45.0` instead of `~10.83`, you immediately know something is broken (data leakage, bad init scale, or wrong loss calculation)!
 
 ---

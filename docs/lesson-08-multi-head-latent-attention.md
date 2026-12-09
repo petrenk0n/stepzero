@@ -39,8 +39,12 @@ There is one subtle catch with compressing `K` into `c_kv`: **RoPE is position-d
 If you applied RoPE *after* multiplying `c_kv` by `w_uk`, you could no longer fold `w_uk` into the query projection during fast inference (because the position-dependent rotation matrix sits in between `wq` and `w_uk`). If you skipped RoPE altogether, attention would lose relative position awareness.
 
 DeepSeek's fix is **Decoupled RoPE**: split each head's `head_dim = 64` into two clean subspaces:
-- **Content subspace (`nope_dim = 32`, no RoPE):** comes from the compressed latent `c_kv` via `w_uk` (`k_nope`) and `wq_nope` (`q_nope`).
-- **Position subspace (`rope_dim = 32`, with RoPE):** `q_rope` per head and a **single shared `k_rope`** across all heads, rotated by token position with `apply_rope()`.
+- **Content subspace (`nope_dim = 32`, no RoPE):** comes from the compressed latent $c_t^{\text{KV}}$ via $W^{UK}$ and $W^{Q,\text{nope}}$.
+- **Position subspace (`rope_dim = 32`, with RoPE):** per-head $q_t^R$ and a **single shared $k_t^R$** across all heads, rotated by token position with `apply_rope()`:
+
+$$
+c_t^{\text{KV}} = \text{RMSNorm}\!\left(W^{DKV} x_t\right) \in \mathbb{R}^{d_c}, \qquad k_t^{R} = \text{RoPE}\!\left(W^{KR} x_t\right) \in \mathbb{R}^{d_r}
+$$
 
 Then concatenate them (`q = cat([q_nope, q_rope])`, `k = cat([k_nope, k_rope])`) right before Flash SDPA:
 

@@ -39,6 +39,10 @@ With **Pre-Norm**, the backward pass has an unobstructed highway straight from t
 
 Instead of classic LayerNorm (which subtracts the mean, divides by standard deviation, and adds a learned bias), modern Transformers use **RMSNorm**—it only rescales each token vector by its root-mean-square magnitude:
 
+$$
+\text{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{D}\sum_{i=1}^{D} x_i^2 + \varepsilon}} \odot \gamma
+$$
+
 ```python
 class RMSNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -58,7 +62,11 @@ Two details matter here:
 
 At step 0, weights are initialized with `std = 0.02`. Without adjustment, adding `2L` sublayers into the residual stream still multiplies initial activation variance by `2L`.
 
-In `Transformer.__init__` (`lab/model.py`), we scale only the two matrices in each block that **write back** into the residual stream—`attn.wo` and `mlp.w_down`—by `1 / sqrt(2 * n_layers)`:
+In `Transformer.__init__` (`lab/model.py`), we scale only the two matrices in each block that **write back** into the residual stream—`attn.wo` and `mlp.w_down`—by $1 / \sqrt{2L}$:
+
+$$
+\sigma_{\text{resid}} = \frac{0.02}{\sqrt{2L}}
+$$
 
 ```python
 self.apply(self._init_weights)

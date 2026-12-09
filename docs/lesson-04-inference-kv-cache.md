@@ -73,7 +73,11 @@ else:
 ```
 
 - **Greedy (`temperature = 0`):** always picks the single highest-scoring token (`argmax`). Deterministic, useful for tests and verification.
-- **Temperature (`logits / T`):** `T < 1` sharpens the distribution (more predictable); `T > 1` flattens it (more random).
+- **Temperature ($T$):** divides raw logits $z$ before softmax—$T < 1$ sharpens the distribution (more predictable); $T > 1$ flattens it (more random):
+
+$$
+p_i = \frac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}
+$$
 - **Top-p / nucleus sampling:** sorts tokens from most to least likely, keeps the smallest prefix whose probabilities sum past `top_p`, zeros out the long tail of unlikely tokens, and renormalizes. Subtracting `sorted_probs` (`cum_probs - sorted_probs > top_p`) ensures we always keep at least one token—including the boundary token that crosses `top_p`.
 
 ```widget

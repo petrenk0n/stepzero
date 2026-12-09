@@ -35,12 +35,16 @@ Let's unpack each box with **real tiny numbers**:
 You feed a chunk of text (e.g. `"The cat sat on the"`) into the model. At every token position, the model outputs a probability distribution over all `50,304` possible next tokens.
 
 ### Step 2: Loss (`loss = cross_entropy(logits, targets)`)
-You check the probability `p` the model gave to the **actual** next token (`"mat"`), and compute a single error score called **loss**:
-- For language models, that score is **cross-entropy**: `loss = -ln(p)`.
-- If the model gave `"mat"` `90%` probability (`p = 0.9`) → `loss = -ln(0.9) = 0.11`, a small penalty.
-- If it gave `"mat"` `1%` probability (`p = 0.01`) → `loss = -ln(0.01) = 4.61`, a large one.
-- If weights are completely random (`p = 1 / 50,304`) → `loss = 10.83`.
-- **Goal of training:** make `loss` as small as possible across millions of examples.
+You check the probability $p$ the model gave to the **actual** next token (`"mat"`), and compute a single error score called **cross-entropy loss**:
+
+$$
+\mathcal{L} = -\ln(p)
+$$
+
+- If the model gave `"mat"` `90%` probability ($p = 0.9$) → $\mathcal{L} = -\ln(0.9) = 0.11$, a small penalty.
+- If it gave `"mat"` `1%` probability ($p = 0.01$) → $\mathcal{L} = -\ln(0.01) = 4.61$, a large one.
+- If weights are completely random ($p = 1 / 50{,}304$) → $\mathcal{L} = \ln(50{,}304) \approx 10.83$.
+- **Goal of training:** make $\mathcal{L}$ as small as possible across millions of examples.
 
 ### Step 3: Backward pass and gradients (`loss.backward()`)
 Now comes the key question: *We have 114 million weights. For each weight `w`, should we turn it **up** or **down** to make `loss` smaller?*

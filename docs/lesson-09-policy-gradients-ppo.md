@@ -37,7 +37,11 @@ That's why policy gradients weight updates by the **Advantage (`A_t`)**: *how mu
 - **`A_t > 0`:** better than expected → increase `log π(a_t | s_t)`.
 - **`A_t < 0`:** worse than expected → decrease `log π(a_t | s_t)`.
 
-In `lab/rl.py`, `compute_gae()` (**Generalized Advantage Estimation**) blends 1-step bootstrapping (`λ = 0`, low variance, higher bias) with full Monte Carlo returns (`λ = 1`, zero bias, high variance):
+In `lab/rl.py`, `compute_gae()` (**Generalized Advantage Estimation**) blends 1-step bootstrapping ($\lambda = 0$, low variance, higher bias) with full Monte Carlo returns ($\lambda = 1$, zero bias, high variance):
+
+$$
+\hat{A}_t = \sum_{l=0}^{T - t - 1} (\gamma \lambda)^l \, \delta_{t+l}, \qquad \delta_t = r_t + \gamma V(s_{t+1}) - V(s_t)
+$$
 
 ```python
 for t in reversed(range(steps)):
@@ -58,11 +62,15 @@ Unlike supervised learning on a fixed dataset, RL **generates its own training d
 
 **PPO** measures how much the new policy has moved from the rollout policy using the probability ratio:
 
-```text
-r_t = π_new(a_t | s_t) / π_old(a_t | s_t) = exp(new_logprob - old_logprob)
-```
+$$
+r_t(\theta) = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} = \exp\!\Big(\log \pi_\theta(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}(a_t \mid s_t)\Big)
+$$
 
-At the start of an update, `r_t = 1.0`. PPO maximizes the **clipped surrogate objective** (`ppo_update` in `lab/rl.py`):
+At the start of an update, $r_t = 1.0$. PPO maximizes the **clipped surrogate objective** (`ppo_update` in `lab/rl.py`):
+
+$$
+\mathcal{L}^{\text{CLIP}}(\theta) = \mathbb{E}_t\!\left[\min\!\Big(r_t(\theta)\,\hat{A}_t,\; \operatorname{clip}\!\big(r_t(\theta),\, 1 - \varepsilon,\, 1 + \varepsilon\big)\,\hat{A}_t\Big)\right]
+$$
 
 ```python
 log_ratio = new_logprob - old_logprobs[idx]
