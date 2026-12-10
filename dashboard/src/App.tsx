@@ -25,6 +25,9 @@ import { cn } from "@/lib/utils";
 
 type ViewTab = "metrics" | "rollouts" | "logs" | "config" | "wiki";
 
+// The server sends hardware readings every 2 seconds; keep the last two minutes for the header.
+const GPU_HISTORY = 60;
+
 const GROUP_ORDER: MetricGroup[] = ["objective", "rl", "system"];
 const TABS: { id: ViewTab; label: string; info: string }[] = [
   {
@@ -71,6 +74,7 @@ export function App() {
     return "metrics";
   });
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
+  const [gpuHistory, setGpuHistory] = useState<GpuStatus[]>([]);
   const [connected, setConnected] = useState(false);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [docs, setDocs] = useState<DocEntry[]>([]);
@@ -148,7 +152,9 @@ export function App() {
     es.onerror = () => setConnected(false);
     es.addEventListener("gpu", (evt) => {
       try {
-        setGpu(JSON.parse((evt as MessageEvent).data) as GpuStatus);
+        const next = JSON.parse((evt as MessageEvent).data) as GpuStatus;
+        setGpu(next);
+        setGpuHistory((prev) => [...prev.slice(-(GPU_HISTORY - 1)), next]);
         setConnected(true);
       } catch {
         // ignore
@@ -332,6 +338,7 @@ export function App() {
     <div className="min-h-screen bg-background text-foreground">
       <GpuBar
         gpu={gpu}
+        history={gpuHistory}
         connected={connected}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
@@ -357,9 +364,13 @@ export function App() {
 
         <main className="min-w-0 flex-1">
           <nav
-            className="sticky top-14 z-20 flex h-12 items-end gap-1 overflow-x-auto border-b border-border bg-background/80 px-4 backdrop-blur-md lg:px-8"
+            className="no-scrollbar sticky top-14 z-20 overflow-x-auto overflow-y-hidden border-b border-border bg-background/95 backdrop-blur-md"
             aria-label="Sections"
           >
+            {/* Same max width and side padding as the page below; -mx-3 cancels the tabs' own
+                padding so the first label lines up with the content's left edge. */}
+            <div className="mx-auto flex h-12 max-w-[1360px] items-stretch px-4 sm:px-6 lg:px-8">
+              <div className="-mx-3 flex items-stretch">
             {TABS.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -368,7 +379,7 @@ export function App() {
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    "relative shrink-0 px-1 pb-3 text-[14px] transition-colors",
+                    "relative flex shrink-0 items-center px-1 text-[14px] transition-colors",
                     active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -377,11 +388,13 @@ export function App() {
                     <InfoTip text={tab.info} side="bottom" />
                   </span>
                   {active && (
-                    <span className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-foreground" />
+                    <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-foreground" />
                   )}
                 </button>
               );
             })}
+              </div>
+            </div>
           </nav>
 
           <div className="mx-auto max-w-[1360px] px-4 py-8 sm:px-6 lg:px-8">

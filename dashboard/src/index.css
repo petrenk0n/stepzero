@@ -107,12 +107,19 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    /* Thin, theme-colored scrollbars wherever content does need to scroll. */
+    scrollbar-width: thin;
+    scrollbar-color: var(--input) transparent;
   }
   body {
     @apply bg-background text-foreground font-sans;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
 }
 
 .tabular-nums {

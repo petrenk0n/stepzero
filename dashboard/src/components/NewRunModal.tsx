@@ -364,7 +364,7 @@ export function NewRunModal({
           </div>
 
           <div className="rounded-lg border border-border bg-background px-3 py-2 font-mono text-[11.5px] text-muted-foreground">
-            <div className="overflow-x-auto whitespace-nowrap">{commandPreview}</div>
+            <div className="leading-5 break-words">{commandPreview}</div>
           </div>
 
           {error && (

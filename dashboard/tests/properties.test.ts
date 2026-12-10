@@ -192,6 +192,28 @@ describe("CSS & dependency properties", () => {
       }
     }
   });
+
+  test("scrollbars are themed, and command lines and the tab bar never show one", () => {
+    const read = (rel: string) => fs.readFileSync(path.join(DASHBOARD_DIR, "src", rel), "utf-8");
+    const css = read("index.css");
+    expect(css).toMatch(/scrollbar-width:\s*thin/);
+    expect(css).toMatch(/\.no-scrollbar\s*\{\s*scrollbar-width:\s*none/);
+
+    // Every element that scrolls sideways and sits in the sticky tab bar must hide its bar
+    // and must not be able to scroll vertically.
+    const nav = read("App.tsx").match(/<nav\s+className="([^"]+)"/)?.[1] ?? "";
+    expect(nav).toContain("no-scrollbar");
+    expect(nav).toContain("overflow-y-hidden");
+
+    // Shell commands wrap instead of scrolling.
+    for (const file of ["components/LessonRunner.tsx", "components/NewRunModal.tsx"]) {
+      const src = read(file);
+      for (const m of src.matchAll(/className="([^"]*)"[^>]*>\s*\{(command|commandPreview)\}/g)) {
+        expect(m[1], `${file} command line`).not.toContain("overflow-x-auto");
+        expect(m[1], `${file} command line`).not.toContain("whitespace-nowrap");
+      }
+    }
+  });
 });
 
 // 3. Lesson Markdown, KaTeX, Check-yourself numbering, ASCII -100, and hygiene properties

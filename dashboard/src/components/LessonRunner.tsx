@@ -634,7 +634,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         </div>
       )}
 
-      <pre className="overflow-x-auto px-4 py-3 font-mono text-[12px] leading-6 text-foreground/90">
+      <pre className="px-4 py-3 font-mono text-[12px] leading-6 break-words whitespace-pre-wrap text-foreground/90">
         {command}
       </pre>
 
