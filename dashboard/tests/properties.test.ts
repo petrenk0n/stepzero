@@ -214,6 +214,28 @@ describe("CSS & dependency properties", () => {
       }
     }
   });
+
+  test("nothing is reachable by hover alone, so it all works on touch screens", () => {
+    const srcDir = path.join(DASHBOARD_DIR, "src");
+    const files = fs
+      .readdirSync(srcDir, { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(".tsx") && !f.startsWith(`components${path.sep}ui`));
+    for (const file of files) {
+      const src = fs.readFileSync(path.join(srcDir, file), "utf-8");
+      // Every Radix tooltip must also open on tap.
+      const roots = src.match(/<TooltipPrimitive\.Root[^>]*>/g) ?? [];
+      for (const root of roots) {
+        expect(root, `${file}: tooltip must use useTapTooltip`).toContain("open={tip.open}");
+      }
+      // Anything hidden until its row is hovered must be shown when the device cannot hover.
+      for (const m of src.matchAll(/className="([^"]*\bopacity-0\b[^"]*group-hover:opacity-100[^"]*)"/g)) {
+        const alwaysHiddenBelowXl = /\bhidden\b/.test(m[1]) && /\bxl:/.test(m[1]);
+        if (alwaysHiddenBelowXl) continue;
+        expect(m[1], `${file}: hover-revealed control`).toContain("[@media(hover:none)]:opacity-100");
+      }
+    }
+  });
 });
 
 // 3. Lesson Markdown, KaTeX, Check-yourself numbering, ASCII -100, and hygiene properties

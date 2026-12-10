@@ -18,6 +18,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { useTapTooltip } from "@/components/InfoTip";
 import { LessonRunner } from "@/components/LessonRunner";
 import { LessonWidget } from "@/components/LessonWidgets";
 import type { DocEntry } from "@/lib/types";
@@ -255,11 +256,13 @@ function GlossaryTerm({
   children: React.ReactNode;
   underline?: boolean;
 }) {
+  const tip = useTapTooltip();
   return (
-    <TooltipPrimitive.Root delayDuration={150}>
+    <TooltipPrimitive.Root delayDuration={150} open={tip.open} onOpenChange={tip.onOpenChange}>
       <TooltipPrimitive.Trigger asChild>
         <span
           tabIndex={0}
+          {...tip.triggerProps}
           className={cn(
             "cursor-help outline-none focus-visible:rounded-xs focus-visible:ring-1 focus-visible:ring-ring",
             underline &&
@@ -273,6 +276,7 @@ function GlossaryTerm({
         <TooltipPrimitive.Content
           side="top"
           sideOffset={6}
+          collisionPadding={12}
           className="z-50 max-w-[300px] rounded-lg border border-border bg-popover px-3 py-2.5 text-[12px] leading-relaxed font-normal text-popover-foreground shadow-[0_8px_30px_rgba(0,0,0,0.22)] animate-in fade-in-0 zoom-in-95"
         >
           <div className="mb-1 font-medium text-foreground">{entry.term}</div>

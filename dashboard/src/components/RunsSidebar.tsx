@@ -268,7 +268,8 @@ export function RunsSidebar({
                           <span
                             className={cn(
                               "shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums",
-                              canDelete && "group-hover:opacity-0",
+                              // Touch screens show the delete button all the time, so leave room.
+                              canDelete && "group-hover:opacity-0 [@media(hover:none)]:pr-6",
                             )}
                             title={`Best ${metric.label}`}
                           >
@@ -303,7 +304,7 @@ export function RunsSidebar({
                       }}
                       title={`Delete ${run.meta.name}`}
                       aria-label={`Delete ${run.meta.name}`}
-                      className="absolute top-2 right-1.5 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus:opacity-100 group-hover:opacity-100"
+                      className="absolute top-2 right-1.5 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
