@@ -49,6 +49,11 @@ interface ParsedRunSpec {
   mask_prompt?: boolean;
   lora_rank?: number;
   beta?: number;
+  group_size?: number;
+  verifier?: "strict" | "lenient";
+  baseline?: boolean;
+  variant?: "naive" | "user-only" | "refusal" | "boundary";
+  base_steps?: number;
 }
 
 const VALID_KINDS = new Set<JobKind>([
@@ -59,6 +64,8 @@ const VALID_KINDS = new Set<JobKind>([
   "train_ppo",
   "train_sft",
   "train_dpo",
+  "train_grpo",
+  "train_safety",
 ]);
 
 function usesModelPreset(kind: JobKind): boolean {
@@ -66,7 +73,7 @@ function usesModelPreset(kind: JobKind): boolean {
 }
 
 function isTrackedKind(kind: JobKind): boolean {
-  return kind === "train_m1" || kind === "train_ppo" || kind === "train_sft" || kind === "train_dpo";
+  return kind !== "verify_model" && kind !== "bench_gpu" && kind !== "bench_kv_cache";
 }
 
 function parseRunBlock(raw: string): ParsedRunSpec | null {
@@ -129,6 +136,22 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.beta !== undefined && Number.isFinite(Number(map.beta))) {
     spec.beta = Number(map.beta);
   }
+  if (map.group_size && Number.isFinite(Number(map.group_size))) {
+    spec.group_size = Number(map.group_size);
+  }
+  if (map.verifier === "strict" || map.verifier === "lenient") spec.verifier = map.verifier;
+  if (map.baseline === "false") spec.baseline = false;
+  if (
+    map.variant === "naive" ||
+    map.variant === "user-only" ||
+    map.variant === "refusal" ||
+    map.variant === "boundary"
+  ) {
+    spec.variant = map.variant;
+  }
+  if (map.base_steps && Number.isFinite(Number(map.base_steps))) {
+    spec.base_steps = Number(map.base_steps);
+  }
   return spec;
 }
 
@@ -186,6 +209,30 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
     return parts.join(" ");
   }
+  if (spec.kind === "train_grpo") {
+    const parts = [
+      "PYTHONPATH=. python scripts/train_grpo.py",
+      `--name ${spec.name ?? "m4-grpo"}`,
+    ];
+    if (spec.updates !== undefined) parts.push(`--updates ${spec.updates}`);
+    if (spec.group_size !== undefined) parts.push(`--group-size ${spec.group_size}`);
+    if (spec.beta !== undefined) parts.push(`--beta ${spec.beta}`);
+    if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
+    if (spec.verifier && spec.verifier !== "strict") parts.push(`--verifier ${spec.verifier}`);
+    if (spec.baseline === false) parts.push("--no-baseline");
+    return parts.join(" ");
+  }
+  if (spec.kind === "train_safety") {
+    const variant = spec.variant ?? "refusal";
+    const parts = [
+      "PYTHONPATH=. python scripts/train_safety.py",
+      `--name ${spec.name ?? `m4-safety-${variant}`}`,
+    ];
+    if (spec.steps !== undefined) parts.push(`--steps ${spec.steps}`);
+    if (spec.base_steps !== undefined) parts.push(`--base-steps ${spec.base_steps}`);
+    parts.push(`--variant ${variant}`);
+    return parts.join(" ");
+  }
   const name = spec.name ?? `m1-${preset}-${spec.optim ?? "adamw"}`;
   const parts = [
     "PYTHONPATH=. python scripts/train_m1.py",
@@ -220,6 +267,8 @@ const SCRIPT_PATHS: Record<JobKind, string> = {
   train_ppo: "scripts/train_ppo.py",
   train_sft: "scripts/train_sft.py",
   train_dpo: "scripts/train_dpo.py",
+  train_grpo: "scripts/train_grpo.py",
+  train_safety: "scripts/train_safety.py",
 };
 
 const SOURCE_CACHE = new Map<JobKind, SourceFileEntry[]>();
@@ -494,6 +543,14 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         if (spec.lora_rank !== undefined) payload.lora_rank = spec.lora_rank;
         if (spec.beta !== undefined) payload.beta = spec.beta;
         if (spec.lr !== undefined) payload.lr = spec.lr;
+      }
+      if (spec.kind === "train_grpo" || spec.kind === "train_safety") {
+        for (const key of [
+          "name", "updates", "group_size", "beta", "lr", "verifier", "baseline",
+          "variant", "steps", "base_steps",
+        ] as const) {
+          if (spec[key] !== undefined) payload[key] = spec[key];
+        }
       }
       if (spec.kind === "train_m1") {
         if (spec.name) payload.name = spec.name;

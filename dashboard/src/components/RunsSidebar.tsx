@@ -162,7 +162,9 @@ export function RunsSidebar({
                   ? "All"
                   : t === "pretrain"
                     ? "Pretrain"
-                    : t.toUpperCase()}
+                    : t === "safety"
+                      ? "Safety"
+                      : t.toUpperCase()}
               </button>
             ))}
           </div>

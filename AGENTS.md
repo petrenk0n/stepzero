@@ -31,7 +31,7 @@ Follow these steps in order, and ask before installing system-wide services or m
 ## 2. Teaching guidelines
 
 - **Don't assume ML jargon.** Define every training term (`weights`, `loss`, `gradient`, `backprop`, `learning rate`, `RMSNorm`, `RoPE`, `GQA`, `QK-Norm`, `MFU`, `Muon`, `KL`, `-100` masking, `LoRA`, `DPO`) in plain engineering English the first time it appears, and add new terms to `docs/GLOSSARY.md`.
-- **Keep lessons concrete and visual.** Each lesson in `docs/lesson-XX-*.md` should include plain-English intuition, Mermaid diagrams (` ```mermaid `) for tensor shapes or data flow, an interactive widget (` ```widget `) when sliders clarify the math, annotated code from `lab/` and `scripts/`, a runnable experiment card (` ```run `), 3 short "Check yourself" questions with collapsible `<details><summary>Show answer</summary>...</details>` blocks, and a closing `## Further reading` list of 3-6 primary sources (papers, and write-ups or videos from the people who built the technique).
+- **Keep lessons concrete and visual.** Each lesson in `docs/lesson-XX-*.md` should include plain-English intuition, Mermaid diagrams (` ```mermaid `) for tensor shapes or data flow, an interactive widget (` ```widget `) when sliders clarify the math, annotated code from `lab/` and `scripts/`, a runnable experiment card (` ```run `), 3 short "Check yourself" questions with collapsible `<details><summary>Show answer</summary>...</details>` blocks, and a closing `## Further reading` list of 3-6 primary sources (more for a broad lesson such as Lesson 13, grouped by topic) (papers, and write-ups or videos from the people who built the technique).
 - **Hypothesis -> run -> dissect.** Frame runs as controlled ablations (change one variable, compare curves in Metrics, inspect ConfigDiff, and record a short note in `NOTES.md`).
 - **Focus on mental models over boilerplate.** Emphasize architecture tradeoffs, reading training curves, and catching silent ML bugs (masking bugs, off-by-one shifts, causal leaks, LR instability).
 
@@ -44,6 +44,8 @@ stepzero/
     optim.py        # Hybrid Muon (Newton-Schulz) + fused AdamW
     rl.py           # Vectorized CartPole physics + ActorCritic, GAE, and PPO
     post_train.py   # Byte chat tokenizer (-100 masking), LoRALinear (apply/merge), and dpo_loss
+    rlvr.py         # Multi-turn tool rollouts, verifiers, group advantages, and the GRPO loss
+    safety.py       # Toy agents for refusal and prompt injection, probes, and refusal ablation
     monitor.py      # Zero-dep append-only JSONL run logger (runs/<run_id>/)
   scripts/
     bench_gpu.py      # Measures peak BF16/FP16 GEMM TFLOPS and saves runs/.gpu_peak_tflops.json
@@ -54,15 +56,20 @@ stepzero/
     train_ppo.py      # PPO training and clipping/entropy ablations
     train_sft.py      # Multi-turn tool-use SFT with masked (-100) vs unmasked ablation
     train_dpo.py      # LoRA vs full-weight DPO and beta drift ablations
+    train_grpo.py     # GRPO with a verifiable reward; baseline, group-size, KL, verifier ablations
+    train_safety.py   # Trains a toy agent, attacks it, probes it, and ablates its refusals
     seed_demo.py      # Seeds example runs for UI preview
   tests/
     test_model.py      # Dense, MoE (including top-1 router grad), MLA, RoPE, and KV/MLA cache tests
     test_rl.py         # VectorCartPole truncation, GAE, eval fairness, and PPO update tests
     test_post_train.py # SFT -100 masking, LoRA zero-init/merge, and DPO math/disjoint split tests
+    test_rlvr.py       # Verifiers, group advantages, batched sampling, rollout masks, GRPO loss
+    test_safety.py     # Safety dataset semantics, attack outcomes, probes, and ablation scope
     test_properties.py # Property-based regression tests for ML, RL, and post-training invariants
   docs/
     lesson-XX-*.md  # Lessons rendered in the dashboard's Labs tab
     GLOSSARY.md     # Searchable glossary (also drives inline hover tooltips)
+    beyond-stepzero.md # Reference page: advanced topics with in-browser visuals and reading
   dashboard/
     server.ts       # Bun server: /api/runs, /api/gpu, /api/docs, /api/source, /api/jobs, /api/generate, /api/stream
     tests/
@@ -96,7 +103,8 @@ Before declaring any change complete, run:
 When fixing a bug or adding a new model, RL loop, or dashboard behavior, add a property test to `tests/test_properties.py` or `dashboard/tests/properties.test.ts` that checks the underlying invariant across varied inputs rather than a single hardcoded case.
 
 Key invariants to preserve:
-- **ML and RL correctness:** Never renormalize `top_k == 1` MoE weights (`p / p = 1` kills router gradients). Handle RL time-limit truncations separately from terminations (bootstrap from pre-reset `final_obs` and cut GAE at `done`). Evaluate parallel RL envs on each env's first episode only. Keep train and validation splits strictly disjoint. Apply any learned per-element gain (such as QK-Norm) before RoPE, never after, so attention depends only on relative position. Save and load weights through `save_model` / `load_model` in `lab/model.py`. Never hardcode a single GPU's peak TFLOPS for MFU—read `runs/.gpu_peak_tflops.json` or omit MFU when unmeasured.
+- **ML and RL correctness:** Never renormalize `top_k == 1` MoE weights (`p / p = 1` kills router gradients). Handle RL time-limit truncations separately from terminations (bootstrap from pre-reset `final_obs` and cut GAE at `done`). Evaluate parallel RL envs on each env's first episode only. Keep train and validation splits strictly disjoint. In RLVR, always report a metric the reward does not optimize (Pass@1 against the real answer) next to the verifier reward. Apply any learned per-element gain (such as QK-Norm) before RoPE, never after, so attention depends only on relative position. Save and load weights through `save_model` / `load_model` in `lab/model.py`. Never hardcode a single GPU's peak TFLOPS for MFU—read `runs/.gpu_peak_tflops.json` or omit MFU when unmeasured.
 - **UI and CSS:** Any custom Tailwind v4 palette class (`bg-c1`..`bg-c6`) used in `dashboard/src/` must be declared as `--color-c*` inside `@theme inline` in `dashboard/src/index.css`. Keep all dependencies in `dashboard/package.json` pinned to exact versions.
+- **Safety lesson (Lesson 13):** Keep it synthetic. The tools are strings, the "harmful" actions are a fixed word list, and nothing is executed. Explain refusal ablation as a mechanism and a risk, on the toy model only: do not add instructions, scripts, or links for removing refusals from real models. State plainly where a result is a toy demonstration and where published evidence is thin. Report the range seen across runs, not the best run.
 - **Docs accuracy and formatting:** Verify parameter counts, formulas, and architecture references against code and primary papers before writing (e.g., Gemma 3 uses QK-Norm, not Gemma 2; DeepSeek uses MLA, not GQA; `lm_head` gradients are dense, not sparse). Don't claim features that aren't implemented: only `scripts/train_m1.py` saves a model (`runs/<id>/model.pt`, final weights only), and the SFT, DPO, and PPO scripts save nothing. Check that every Further reading link resolves and points to the intended source before adding it. Use ASCII `-` inside code spans (never Unicode `−`), multi-line `$$\n...\n$$` for display KaTeX, indented `<details>` inside Check yourself lists, and match `README.md`'s understated tone.
 

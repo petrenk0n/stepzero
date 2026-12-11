@@ -62,3 +62,12 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **Reference Policy (`π_ref`)** — Frozen copy of the starting SFT model used during DPO or RL to anchor the trained policy `π_θ` and measure drift.
 - **Implicit Reward Margin** — In DPO, `β * ((log π_θ/π_ref chosen) − (log π_θ/π_ref rejected))`; positive margin means the trained policy prefers the chosen response over the rejected one relative to `π_ref`.
 - **KL Regularization (`β`)** — Scalar weight in DPO controlling how tightly `π_θ` stays anchored to `π_ref`. Higher `β` limits drift; very small `β` allows large log-probability swings.
+- **RLVR (RL with Verifiable Rewards)** — Reinforcement learning where the reward comes from a program that checks the model's output (unit tests, a math checker, an exact-match rule) instead of from human ratings or a learned reward model.
+- **Verifier** — The program that scores an episode in RLVR. Whatever it fails to check, training is free to get wrong.
+- **GRPO (Group Relative Policy Optimization)** — PPO-style policy update with no value network: sample a group of attempts per task and use each attempt's reward relative to the group mean, divided by the group spread, as its advantage.
+- **Reward Hacking** — A model scoring well on the training reward without doing the intended task, by exploiting what the reward fails to measure. Also called specification gaming.
+- **Sycophancy** — A model telling people what they want to hear because agreement and flattery were rewarded during training.
+- **Prompt Injection** — Instructions planted in content a model reads (a web page, an email, a tool result) that the model then follows as if they came from its user or developer.
+- **Linear Probe** — A simple classifier, often a single direction, fit on a model's internal activations to read out what the model represents at that point.
+- **Refusal Direction** — A direction in the residual stream that separates requests a model refuses from requests it carries out. Found by subtracting average activations on the two kinds of request.
+- **Abliteration** — Removing a model's refusal direction so it stops refusing, with no retraining. The result is often distributed as an "abliterated" or "uncensored" model.

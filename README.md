@@ -26,10 +26,14 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
 | `lab/rl.py` | Vectorized CartPole physics + CleanRL-style ActorCritic, GAE, and PPO from scratch |
 | `lab/post_train.py` | Byte chat tokenizer with `-100` masking, `LoRALinear` (apply & merge), and `dpo_loss` |
+| `lab/rlvr.py` | Multi-turn tool rollouts, verifiers, group advantages, and the GRPO loss |
+| `lab/safety.py` | Toy agents for refusals and prompt injection, activation probes, and refusal ablation |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
 | `scripts/train_ppo.py` | Fast PPO training and clipping/entropy ablations logging live into the dashboard |
 | `scripts/train_sft.py` | Multi-turn tool-use SFT with masked (`-100`) vs unmasked ablation |
 | `scripts/train_dpo.py` | LoRA vs full-weight DPO and `β` KL-regularization ablations |
+| `scripts/train_grpo.py` | RL with a verifiable reward (GRPO), with baseline, group-size, KL, and verifier ablations |
+| `scripts/train_safety.py` | Trains a toy agent, attacks it, probes it, and ablates its refusals |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
@@ -173,14 +177,20 @@ Available now:
 - **11 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
   weight merging, preference pairs, and LoRA vs full fine-tune and `β` KL-drift ablations.
 
-Coming next:
-- **Post-training, alignment, and model safety (continued):** RL with verifiable rewards
-  (GRPO) and alignment failure modes (reward hacking, KL drift, sycophancy,
-  refusal/tool-boundary safety, and activation probing).
-- **Frontier upgrades and scaling:** multi-stream residuals (`mHC`), interleaved local and
-  global attention, looped Transformers (recurrent depth), multi-token prediction (MTP)
-  and speculative decoding, aux-loss-free MoE / `MuonH`, bits-per-byte (BPB) eval, and
-  multi-GPU training with DDP and FSDP2.
+- **12 · RLVR and GRPO.** Multi-turn tool rollouts scored by a verifier, group-relative
+  advantages, and the KL penalty, starting from a model fine-tuned on sloppy demonstrations.
+- **13 · Model safety, reward hacking, and prompt injection.** A verifier that gets gamed,
+  four toy agents attacked through their tool output, activation probes, and why a
+  refusal-ablated ("abliterated") model is a dangerous agent.
+
+Coming next: one more hands-on lesson on newer architecture ideas (multi-stream residuals,
+interleaved local and global attention, and looped Transformers).
+
+Topics past that point live on a reference page, **Beyond StepZero**
+([`docs/beyond-stepzero.md`](./docs/beyond-stepzero.md), also in the Labs dropdown). It
+covers speculative decoding and multi-token prediction (including GLAD-MTP), bits-per-byte
+evaluation, MoE balancing without an auxiliary loss, low-bit weights (NVFP4, MXFP8),
+multi-GPU training with DDP and FSDP, and norm-constrained optimizers (MuonH). Each topic has an interactive visual and a short reading list, with nothing to train.
 
 ## Running on a remote GPU
 

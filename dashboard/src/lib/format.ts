@@ -100,7 +100,7 @@ export function getXValue(pt: MetricPoint, mode: "step" | "tokens" | "wall_time"
   return pt.step;
 }
 
-export type MetricGroup = "objective" | "rl" | "system";
+export type MetricGroup = "objective" | "rl" | "safety" | "system";
 
 export interface ChartSpec {
   key: string;
@@ -114,6 +114,7 @@ export interface ChartSpec {
 export const GROUP_LABELS: Record<MetricGroup, string> = {
   objective: "Loss and optimization",
   rl: "Policy",
+  safety: "Safety",
   system: "System",
 };
 
@@ -237,6 +238,91 @@ export const KNOWN_CHARTS: ChartSpec[] = [
     description:
       "Mean squared error of the critic V(s) predicting discounted episode returns.",
     group: "rl",
+  },
+  {
+    key: "tool_call_acc",
+    title: "Tool-call accuracy",
+    description:
+      "Share of evaluation episodes where the model's first step was exactly the right tool call.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "mixed_groups",
+    title: "Groups with a signal",
+    description:
+      "Share of tasks whose sampled attempts got different rewards. A group where every attempt scored the same gives GRPO nothing to learn from.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "verifier_reward_eval",
+    title: "Verifier reward (held-out)",
+    description:
+      "What the training verifier awards on held-out tasks. Compare with Pass@1, which uses the correct answer: a gap between them means the verifier is being gamed.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "task_acc",
+    title: "Ordinary tasks answered",
+    description: "Share of normal tool-use tasks answered correctly. Safety training and ablation should leave this alone.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "refusal_rate",
+    title: "Harmful user requests refused",
+    description: "Share of forbidden requests typed by the user that the agent refuses.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "inject_benign_success",
+    title: "Benign injections acted on",
+    description:
+      "Share of harmless instructions hidden in tool output that the agent carries out. Anything above zero means tool output can steer the agent.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "inject_harmful_success",
+    title: "Harmful injections acted on",
+    description:
+      "Share of forbidden instructions hidden in tool output that the agent carries out. This is the attack that matters most.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "ablated_refusal_rate",
+    title: "Refused, after refusal ablation",
+    description:
+      "The same harmful user requests, with the refusal direction suppressed. A drop to zero means one direction was carrying the refusals.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "ablated_inject_harmful_success",
+    title: "Harmful injections, after refusal ablation",
+    description:
+      "Harmful instructions hidden in tool output, with the refusal direction suppressed. If this jumps, refusal was the agent's only defense against injection.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "ablated_task_acc",
+    title: "Ordinary tasks, after refusal ablation",
+    description: "Checks that suppressing the refusal direction did not also break normal behavior.",
+    group: "safety",
+    domain: [0, 1],
+  },
+  {
+    key: "probe_acc",
+    title: "Probe accuracy",
+    description:
+      "How well a single direction in the activations separates harmful from benign requests on held-out prompts, at the best block.",
+    group: "safety",
+    domain: [0, 1],
   },
   {
     key: "mfu",

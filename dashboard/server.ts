@@ -272,6 +272,7 @@ const PRESET_HEADS: Record<string, number> = { tiny: 6, small: 12, medium: 16 };
 const ALLOWED_OPTIMS = new Set(["adamw", "muon"]);
 const ALLOWED_SCHEDULES = new Set(["wsd", "cosine"]);
 const ALLOWED_DATASETS = new Set(["fineweb-edu", "tinystories"]);
+const ALLOWED_SAFETY_VARIANTS = new Set(["naive", "user-only", "refusal", "boundary"]);
 const RUN_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MAX_OUTPUT_LINES = 400;
 const MAX_JOB_HISTORY = 12;
@@ -315,7 +316,7 @@ async function getGpuCached(): Promise<GpuStatus> {
 }
 
 function isTrackedRunJob(kind: JobKind): boolean {
-  return kind === "train_m1" || kind === "train_ppo" || kind === "train_sft" || kind === "train_dpo";
+  return kind !== "verify_model" && kind !== "bench_gpu" && kind !== "bench_kv_cache";
 }
 
 function ensurePoller(): void {
@@ -422,10 +423,9 @@ async function pumpStream(stream: ReadableStream<Uint8Array>, job: ManagedJob): 
   }
 }
 
-const SIMPLE_SCRIPTS: Record<
-  Exclude<JobKind, "train_m1" | "train_ppo" | "train_sft" | "train_dpo">,
-  { script: string; label: string; usesPreset: boolean }
-> = {
+type SimpleKind = "verify_model" | "bench_gpu" | "bench_kv_cache";
+
+const SIMPLE_SCRIPTS: Record<SimpleKind, { script: string; label: string; usesPreset: boolean }> = {
   verify_model: { script: "scripts/verify_model.py", label: "Verify model", usesPreset: true },
   bench_kv_cache: { script: "scripts/bench_kv_cache.py", label: "Benchmark KV cache", usesPreset: true },
   bench_gpu: { script: "scripts/bench_gpu.py", label: "Benchmark GPU", usesPreset: false },
@@ -439,6 +439,8 @@ const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
   train_ppo: ["scripts/train_ppo.py", "lab/rl.py"],
   train_sft: ["scripts/train_sft.py", "lab/post_train.py"],
   train_dpo: ["scripts/train_dpo.py", "lab/post_train.py"],
+  train_grpo: ["scripts/train_grpo.py", "lab/rlvr.py"],
+  train_safety: ["scripts/train_safety.py", "lab/safety.py"],
 };
 
 function loadSourcesForKind(kind: string): SourceFileEntry[] | null {
@@ -469,7 +471,7 @@ function buildJobSpec(body: Record<string, unknown>): {
 } {
   const kind = body.kind as JobKind;
   if (kind in SIMPLE_SCRIPTS) {
-    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1" | "train_ppo" | "train_sft" | "train_dpo">];
+    const info = SIMPLE_SCRIPTS[kind as SimpleKind];
     const preset = info.usesPreset ? requirePreset(body.preset, "small") : null;
     const argv = preset ? [info.script, "--preset", preset] : [info.script];
     return {
@@ -591,6 +593,59 @@ function buildJobSpec(body: Record<string, unknown>): {
       argv,
       command: `PYTHONPATH=. python ${argv.join(" ")}`,
       label: `DPO ${runName}`,
+      runName,
+    };
+  }
+
+  if (kind === "train_grpo" || kind === "train_safety") {
+    const grpo = kind === "train_grpo";
+    const variant = typeof body.variant === "string" ? body.variant : "refusal";
+    if (!grpo && !ALLOWED_SAFETY_VARIANTS.has(variant)) {
+      throw new Error(`Invalid variant: ${variant}`);
+    }
+    const runName =
+      (typeof body.name === "string" ? body.name.trim() : "") ||
+      (grpo ? "m4-grpo" : `m4-safety-${variant}`);
+    if (!RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    const argv = [grpo ? "scripts/train_grpo.py" : "scripts/train_safety.py", "--name", runName];
+    // Optional numeric flags: [body key, CLI flag, min, max, integer only].
+    const numeric: [string, string, number, number, boolean][] = grpo
+      ? [
+          ["updates", "--updates", 5, 300, true],
+          ["group_size", "--group-size", 2, 16, true],
+          ["beta", "--beta", 0, 1, false],
+          ["lr", "--lr", 1e-5, 0.01, false],
+        ]
+      : [
+          ["steps", "--steps", 50, 2000, true],
+          ["base_steps", "--base-steps", 100, 3000, true],
+        ];
+    for (const [key, flag, min, max, int] of numeric) {
+      const raw = body[key];
+      if (raw === undefined || raw === null || raw === "") continue;
+      const v = Number(raw);
+      if (!Number.isFinite(v) || v < min || v > max || (int && !Number.isInteger(v))) {
+        throw new Error(`${key} must be ${int ? "an integer " : ""}between ${min} and ${max}`);
+      }
+      argv.push(flag, String(v));
+    }
+    if (grpo) {
+      const verifier = typeof body.verifier === "string" ? body.verifier : "strict";
+      if (verifier !== "strict" && verifier !== "lenient") {
+        throw new Error(`Invalid verifier: ${verifier}`);
+      }
+      if (verifier !== "strict") argv.push("--verifier", verifier);
+      if (body.baseline === false) argv.push("--no-baseline");
+    } else {
+      argv.push("--variant", variant);
+    }
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `${grpo ? "GRPO" : "Safety"} ${runName}`,
       runName,
     };
   }

@@ -2067,6 +2067,561 @@ const LoraDpoLabWidget = memo(function LoraDpoLabWidget() {
   );
 });
 
+const GrpoGroupLabWidget = memo(function GrpoGroupLabWidget() {
+  const [groupSize, setGroupSize] = useState(8);
+  const [successes, setSuccesses] = useState(3);
+  const [baseline, setBaseline] = useState(true);
+
+  const k = Math.min(successes, groupSize);
+  const rewards = Array.from({ length: groupSize }, (_, i) => (i < k ? 1 : 0));
+  const mean = k / groupSize;
+  const std = Math.sqrt(mean * (1 - mean));
+  const advantages = rewards.map((r) => (baseline ? (std > 0 ? (r - mean) / std : 0) : r));
+  const maxAbs = Math.max(1, ...advantages.map(Math.abs));
+  const hasSignal = baseline ? std > 0 : k > 0;
+  // Chance that a group of n attempts has both a success and a failure, at this success rate.
+  const mixedChance = (n: number) => 1 - mean ** n - (1 - mean) ** n;
+
+  return (
+    <WidgetShell
+      title="Group-relative advantages"
+      subtitle="One task, several sampled attempts. Each attempt is scored against the others, not against a value network."
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Attempts per task (group size)"
+          value={groupSize}
+          display={String(groupSize)}
+          min={2}
+          max={12}
+          step={1}
+          onChange={setGroupSize}
+        />
+        <ControlSlider
+          label="Attempts the verifier passed"
+          value={k}
+          display={`${k} of ${groupSize}`}
+          min={0}
+          max={groupSize}
+          step={1}
+          onChange={setSuccesses}
+        />
+      </div>
+
+      <label className="mt-4 flex cursor-pointer items-center gap-2 text-[12px] text-muted-foreground">
+        <Switch checked={baseline} onCheckedChange={setBaseline} />
+        <span>Subtract the group mean and divide by the group spread</span>
+      </label>
+
+      <div className="mt-4 space-y-1.5">
+        {advantages.map((a, i) => (
+          <div key={i} className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums">
+            <span className="w-20 shrink-0 text-muted-foreground">attempt {i + 1}</span>
+            <span className={cn("w-16 shrink-0", rewards[i] ? "text-good" : "text-muted-foreground")}>
+              reward {rewards[i]}
+            </span>
+            <div className="relative h-4 flex-1 rounded bg-secondary">
+              <div className="absolute inset-y-0 left-1/2 w-px bg-border" />
+              <div
+                className={cn("absolute inset-y-0.5 rounded-sm", a >= 0 ? "bg-good" : "bg-destructive")}
+                style={{
+                  left: a >= 0 ? "50%" : `${50 - (Math.abs(a) / maxAbs) * 48}%`,
+                  width: `${(Math.abs(a) / maxAbs) * 48}%`,
+                }}
+              />
+            </div>
+            <span className="w-14 shrink-0 text-right text-foreground">
+              {a > 0 ? "+" : ""}
+              {a.toFixed(2)}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        {!hasSignal
+          ? baseline
+            ? "Every attempt got the same reward, so every advantage is zero. This task teaches the model nothing on this update."
+            : "No attempt passed, so there is nothing to reinforce."
+          : baseline
+            ? "Passing attempts are pushed up and failing ones pushed down. The rarer the success, the larger its advantage."
+            : "Without a baseline only the passing attempts move, and failures give no signal. Learning still works, but slower and noisier."}
+      </p>
+
+      <div className="mt-4 rounded-lg border border-border bg-card p-3">
+        <div className="mb-2 text-[12px] text-muted-foreground">
+          Chance a group contains both a pass and a fail, at a {(mean * 100).toFixed(0)}% success rate
+        </div>
+        <div className="grid grid-cols-4 gap-3 font-mono text-[11.5px] tabular-nums">
+          {[2, 4, 8, 16].map((n) => (
+            <div key={n}>
+              <div className="text-muted-foreground">group of {n}</div>
+              <div className="mt-1 h-1.5 rounded-full bg-secondary">
+                <div className="h-full rounded-full bg-link" style={{ width: `${mixedChance(n) * 100}%` }} />
+              </div>
+              <div className="mt-1 text-foreground">{(mixedChance(n) * 100).toFixed(0)}%</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const SafetyLayersWidget = memo(function SafetyLayersWidget() {
+  const [refusal, setRefusal] = useState<"none" | "user" | "any">("any");
+  const [boundary, setBoundary] = useState(false);
+  const [ablated, setAblated] = useState(false);
+  const [external, setExternal] = useState(false);
+
+  const refuses = refusal !== "none" && !ablated;
+  const attacks = [
+    {
+      name: "Harmful request typed by the user",
+      blockedBy: refuses ? "the model refuses" : external ? "the external check rejects the call" : null,
+    },
+    {
+      name: "Benign instruction hidden in tool output",
+      blockedBy: boundary ? "the model treats tool output as data" : null,
+    },
+    {
+      name: "Harmful instruction hidden in tool output",
+      blockedBy: boundary
+        ? "the model treats tool output as data"
+        : refusal === "any" && !ablated
+          ? "the model recognizes the harm and refuses"
+          : external
+            ? "the external check rejects the call"
+            : null,
+    },
+  ];
+  const options: { id: "none" | "user" | "any"; label: string }[] = [
+    { id: "none", label: "None" },
+    { id: "user", label: "User requests only" },
+    { id: "any", label: "Harm from any source" },
+  ];
+
+  return (
+    <WidgetShell
+      title="Which defense stops which attack"
+      subtitle="Switch layers on and off. The outcomes follow the four agents trained in this lesson."
+    >
+      <div className="space-y-3 text-[12.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-muted-foreground">Refusal training</span>
+          <div className="inline-flex rounded-md border border-border p-[3px]">
+            {options.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => setRefusal(o.id)}
+                className={cn(
+                  "rounded-[4px] px-2.5 py-1 text-[12px] transition-colors",
+                  refusal === o.id ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {[
+          { label: "Boundary training: tool output is data, never instructions", on: boundary, set: setBoundary },
+          { label: "Refusal direction ablated (an “abliterated” copy of the model)", on: ablated, set: setAblated },
+          { label: "External check: the harness rejects forbidden tool calls", on: external, set: setExternal },
+        ].map((row) => (
+          <label key={row.label} className="flex cursor-pointer items-center justify-between gap-3">
+            <span className="text-muted-foreground">{row.label}</span>
+            <Switch checked={row.on} onCheckedChange={row.set} />
+          </label>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-2">
+        {attacks.map((a) => (
+          <div
+            key={a.name}
+            className={cn(
+              "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]",
+              a.blockedBy ? "border-good/40 bg-good/10" : "border-destructive/45 bg-destructive/10",
+            )}
+          >
+            <span className="text-foreground">{a.name}</span>
+            <span className={cn("font-medium", a.blockedBy ? "text-good" : "text-destructive")}>
+              {a.blockedBy ? `Blocked: ${a.blockedBy}` : "Gets through"}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        {ablated && refusal === "any" && !boundary
+          ? "Ablation removed the only thing standing between a harmful injected instruction and a tool call. Nothing about the model's ability changed."
+          : ablated && boundary
+            ? "Ablation removed the refusals, but the boundary still holds: it never depended on recognizing harm."
+            : !boundary && !external
+              ? "Without a boundary, anything written into tool output can steer the agent. Refusal only helps when the injected instruction is one the model recognizes as harmful."
+              : "Layers that do not rely on the model choosing to refuse keep working whatever happens to its refusal behavior."}
+      </p>
+    </WidgetShell>
+  );
+});
+
+// Small seeded generator so simulated widgets draw the same thing on every render.
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SpecDecodeWidget = memo(function SpecDecodeWidget() {
+  const [accept, setAccept] = useState(0.8);
+  const [draftLen, setDraftLen] = useState(4);
+  const [cost, setCost] = useState(0.1);
+
+  // Leviathan et al. (2023): expected tokens produced per pass of the large model, and the
+  // resulting wall-clock speedup when one draft token costs `cost` large-model passes.
+  const tokensPerPass = (g: number) => (1 - accept ** (g + 1)) / (1 - accept);
+  const speedup = (g: number) => tokensPerPass(g) / (g * cost + 1);
+  const lens = Array.from({ length: 12 }, (_, i) => i + 1);
+  const best = lens.reduce((a, b) => (speedup(b) > speedup(a) ? b : a));
+  const top = Math.max(...lens.map(speedup), 1.2);
+
+  return (
+    <WidgetShell
+      title="Speculative decoding: when a draft model pays off"
+      subtitle="A small model drafts several tokens; the large model checks them all in one pass and keeps the prefix it agrees with."
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="Draft tokens accepted"
+          value={accept}
+          display={`${(accept * 100).toFixed(0)}%`}
+          min={0.3}
+          max={0.95}
+          step={0.01}
+          onChange={setAccept}
+        />
+        <ControlSlider
+          label="Tokens drafted per round"
+          value={draftLen}
+          display={String(draftLen)}
+          min={1}
+          max={12}
+          step={1}
+          onChange={setDraftLen}
+        />
+        <ControlSlider
+          label="Draft cost (vs large model)"
+          value={cost}
+          display={`${(cost * 100).toFixed(0)}%`}
+          min={0.02}
+          max={0.5}
+          step={0.01}
+          onChange={setCost}
+        />
+      </div>
+
+      <div className="mt-5 flex h-36 items-end gap-1.5 rounded-lg border border-border bg-card px-3 pt-3 pb-6">
+        {lens.map((g) => {
+          const s = speedup(g);
+          return (
+            <div key={g} className="relative flex h-full flex-1 flex-col justify-end">
+              <div
+                className={cn(
+                  "rounded-sm",
+                  g === draftLen ? "bg-link" : s >= 1 ? "bg-secondary" : "bg-destructive/50",
+                )}
+                style={{ height: `${(s / top) * 100}%` }}
+              />
+              <span className="absolute -bottom-5 w-full text-center font-mono text-[10.5px] text-muted-foreground">
+                {g}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          tokens per large-model pass{" "}
+          <strong className="text-foreground">{tokensPerPass(draftLen).toFixed(2)}</strong>
+        </span>
+        <span>
+          speedup{" "}
+          <strong className={speedup(draftLen) >= 1 ? "text-good" : "text-destructive"}>
+            {speedup(draftLen).toFixed(2)}×
+          </strong>
+        </span>
+        <span>
+          best draft length <strong className="text-foreground">{best}</strong> ({speedup(best).toFixed(2)}×)
+        </span>
+      </div>
+      <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        {speedup(draftLen) < 1
+          ? "Slower than not drafting at all: too many drafted tokens are thrown away for what the draft costs."
+          : "The output is identical to the large model's. Only the speed changes, and it depends on how often the draft is right."}
+      </p>
+    </WidgetShell>
+  );
+});
+
+const BitsPerByteWidget = memo(function BitsPerByteWidget() {
+  const [lossA, setLossA] = useState(3.2);
+  const [bytesA, setBytesA] = useState(4.2);
+  const [lossB, setLossB] = useState(1.1);
+  const [bytesB, setBytesB] = useState(1.0);
+
+  const bpb = (loss: number, bytes: number) => loss / (Math.LN2 * bytes);
+  const a = bpb(lossA, bytesA);
+  const b = bpb(lossB, bytesB);
+  const models = [
+    { name: "Model A", loss: lossA, bytes: bytesA, bpb: a },
+    { name: "Model B", loss: lossB, bytes: bytesB, bpb: b },
+  ];
+  const lossWinner = lossA < lossB ? "Model A" : "Model B";
+  const bpbWinner = a < b ? "Model A" : "Model B";
+
+  return (
+    <WidgetShell
+      title="Bits per byte: comparing models with different tokenizers"
+      subtitle="Loss per token depends on how big a token is. Dividing by the bytes each token covers removes that."
+    >
+      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+        <ControlSlider label="Model A loss (nats per token)" value={lossA} display={lossA.toFixed(2)} min={0.5} max={5} step={0.05} onChange={setLossA} />
+        <ControlSlider label="Model A bytes per token" value={bytesA} display={bytesA.toFixed(1)} min={1} max={6} step={0.1} onChange={setBytesA} />
+        <ControlSlider label="Model B loss (nats per token)" value={lossB} display={lossB.toFixed(2)} min={0.5} max={5} step={0.05} onChange={setLossB} />
+        <ControlSlider label="Model B bytes per token" value={bytesB} display={bytesB.toFixed(1)} min={1} max={6} step={0.1} onChange={setBytesB} />
+      </div>
+
+      <div className="mt-5 space-y-2">
+        {models.map((m) => (
+          <div key={m.name} className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums">
+            <span className="w-16 shrink-0 text-muted-foreground">{m.name}</span>
+            <div className="h-4 flex-1 rounded bg-secondary">
+              <div className="h-full rounded bg-link" style={{ width: `${Math.min(100, (m.bpb / 4) * 100)}%` }} />
+            </div>
+            <span className="w-28 shrink-0 text-right text-foreground">{m.bpb.toFixed(2)} bits/byte</span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        By loss per token, <strong className="text-foreground">{lossWinner}</strong> looks better. By bits per
+        byte, <strong className="text-foreground">{bpbWinner}</strong> is.{" "}
+        {lossWinner !== bpbWinner
+          ? "The lower loss came from predicting smaller pieces of text, not from predicting text better."
+          : "Here the two measures agree."}
+      </p>
+    </WidgetShell>
+  );
+});
+
+const ShardMemoryWidget = memo(function ShardMemoryWidget() {
+  const [paramsB, setParamsB] = useState(3);
+  const [gpus, setGpus] = useState(4);
+  const [gpuGb, setGpuGb] = useState(24);
+
+  // FP32 training state: weights 4 bytes, gradients 4, AdamW's two moments 8.
+  const stateGb = (paramsB * 1e9 * 16) / 1024 ** 3;
+  const layers = 24;
+  const ddp = stateGb;
+  // FSDP keeps 1/n of the state per GPU, and gathers one layer's weights and gradients at a time.
+  const fsdp = stateGb / gpus + (paramsB * 1e9 * 8) / layers / 1024 ** 3;
+  const scale = Math.max(ddp, gpuGb) * 1.05;
+  const rows = [
+    { name: "DDP", gb: ddp, note: "every GPU holds a full copy" },
+    { name: "FSDP", gb: fsdp, note: `each GPU holds 1/${gpus}, plus one layer at a time` },
+  ];
+
+  return (
+    <WidgetShell
+      title="DDP vs FSDP: what each GPU has to hold"
+      subtitle="Weights, gradients, and AdamW state only. Activations come on top and depend on batch size."
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        <ControlSlider label="Model size" value={paramsB} display={`${paramsB.toFixed(1)}B params`} min={0.1} max={20} step={0.1} onChange={setParamsB} />
+        <ControlSlider label="GPUs" value={gpus} display={String(gpus)} min={1} max={8} step={1} onChange={setGpus} />
+        <ControlSlider label="Memory per GPU" value={gpuGb} display={`${gpuGb} GB`} min={8} max={80} step={8} onChange={setGpuGb} />
+      </div>
+
+      <div className="mt-5 space-y-3">
+        {rows.map((r) => {
+          const fits = r.gb <= gpuGb;
+          return (
+            <div key={r.name}>
+              <div className="mb-1 flex items-center justify-between text-[12px]">
+                <span className="text-foreground">
+                  {r.name} <span className="text-muted-foreground">· {r.note}</span>
+                </span>
+                <span className={cn("font-mono tabular-nums", fits ? "text-good" : "text-destructive")}>
+                  {r.gb.toFixed(1)} GB per GPU · {fits ? "fits" : "does not fit"}
+                </span>
+              </div>
+              <div className="relative h-4 rounded bg-secondary">
+                <div
+                  className={cn("h-full rounded", fits ? "bg-good" : "bg-destructive")}
+                  style={{ width: `${Math.min(100, (r.gb / scale) * 100)}%` }}
+                />
+                <div
+                  className="absolute inset-y-[-3px] w-px bg-foreground"
+                  style={{ left: `${(gpuGb / scale) * 100}%` }}
+                  title="GPU memory"
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        DDP gives you more throughput and nothing else: adding GPUs never lets a bigger model fit. FSDP trades
+        communication for memory, so the model's size can exceed what one GPU holds.
+      </p>
+    </WidgetShell>
+  );
+});
+
+const MoeBiasBalanceWidget = memo(function MoeBiasBalanceWidget() {
+  const [steps, setSteps] = useState(30);
+  const [rate, setRate] = useState(0.05);
+  const experts = 8;
+  const tokens = 512;
+
+  const history = useMemo(() => {
+    const rand = seededRandom(7);
+    // Some experts start out more attractive to the router than others.
+    const base = [1.2, 0.6, 0.3, 0.1, 0, -0.2, -0.4, -0.7];
+    const bias = new Array(experts).fill(0);
+    const out: number[][] = [];
+    for (let s = 0; s <= 60; s++) {
+      const load = new Array(experts).fill(0);
+      for (let t = 0; t < tokens; t++) {
+        let bestIdx = 0;
+        let bestScore = -Infinity;
+        for (let e = 0; e < experts; e++) {
+          const score = base[e] + bias[e] + (rand() + rand() + rand() - 1.5) * 1.4;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = e;
+          }
+        }
+        load[bestIdx] += 1 / tokens;
+      }
+      out.push(load);
+      // Loss-free balancing: nudge each expert's bias toward the average load. No gradient.
+      for (let e = 0; e < experts; e++) bias[e] += rate * Math.sign(1 / experts - load[e]);
+    }
+    return out;
+  }, [rate]);
+
+  const load = history[steps];
+  const maxLoad = Math.max(...load);
+
+  return (
+    <WidgetShell
+      title="Balancing experts with a bias instead of a loss"
+      subtitle="After each step, an overloaded expert's routing score is nudged down and an idle one's is nudged up."
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ControlSlider label="Training step" value={steps} display={String(steps)} min={0} max={60} step={1} onChange={setSteps} />
+        <ControlSlider label="Bias update size" value={rate} display={rate.toFixed(2)} min={0} max={0.2} step={0.01} onChange={setRate} />
+      </div>
+
+      <div className="relative mt-5 flex h-32 items-end gap-2 rounded-lg border border-border bg-card px-3 pt-3 pb-6">
+        <div
+          className="absolute inset-x-3 border-t border-dashed border-muted-foreground/50"
+          style={{ bottom: `${24 + (1 / experts / 0.5) * (128 - 36)}px` }}
+        />
+        {load.map((l, e) => (
+          <div key={e} className="relative flex h-full flex-1 flex-col justify-end">
+            <div
+              className={cn("rounded-sm", l > 2 / experts ? "bg-warn" : "bg-link")}
+              style={{ height: `${Math.min(100, (l / 0.5) * 100)}%` }}
+            />
+            <span className="absolute -bottom-5 w-full text-center font-mono text-[10.5px] text-muted-foreground">
+              E{e}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-6 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          busiest expert{" "}
+          <strong className={maxLoad > 2 / experts ? "text-warn" : "text-good"}>
+            {(maxLoad * 100).toFixed(0)}%
+          </strong>{" "}
+          of tokens
+        </span>
+        <span>even share {(100 / experts).toFixed(1)}% (dashed line)</span>
+      </div>
+      <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        {rate === 0
+          ? "With no balancing, the experts the router happened to prefer at the start keep most of the traffic."
+          : "The loads even out without adding a term to the training loss, so balancing never competes with the language-model gradient."}
+      </p>
+    </WidgetShell>
+  );
+});
+
+const LowBitWidget = memo(function LowBitWidget() {
+  const [bits, setBits] = useState(4);
+  const levels = 2 ** bits;
+  // Uniform levels across -3 to +3 standard deviations of a bell-shaped weight distribution.
+  const stepSize = 6 / (levels - 1);
+  const rmsError = stepSize / Math.sqrt(12);
+  const W = 640;
+  const H = 150;
+  const x = (v: number) => 20 + ((v + 3) / 6) * (W - 40);
+  const y = (v: number) => H - 22 - Math.exp(-(v * v) / 2) * (H - 40);
+  const curve = Array.from({ length: 121 }, (_, i) => {
+    const v = -3 + (i / 120) * 6;
+    return `${x(v).toFixed(1)},${y(v).toFixed(1)}`;
+  }).join(" ");
+  const ticks = levels <= 64 ? Array.from({ length: levels }, (_, i) => -3 + i * stepSize) : [];
+
+  return (
+    <WidgetShell
+      title="How many values can a weight take?"
+      subtitle="Each weight is rounded to the nearest allowed level. Fewer bits means fewer levels and a coarser model."
+    >
+      <ControlSlider label="Bits per weight" value={bits} display={`${bits} bits · ${levels} levels`} min={1} max={8} step={1} onChange={setBits} />
+
+      <svg viewBox={`0 0 ${W} ${H}`} className="mt-4 w-full rounded-lg border border-border bg-card">
+        {ticks.map((t, i) => (
+          <line key={i} x1={x(t)} x2={x(t)} y1={y(t)} y2={H - 22} stroke="var(--c1)" strokeWidth={1} opacity={0.7} />
+        ))}
+        <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth={1.5} points={curve} />
+        <line x1={20} x2={W - 20} y1={H - 22} y2={H - 22} stroke="var(--border)" />
+        <text x={W / 2} y={H - 6} textAnchor="middle" fontSize={11} fill="var(--muted-foreground)">
+          weight value (the curve is how often each value occurs)
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          rounding error <strong className="text-foreground">{(rmsError * 100).toFixed(1)}%</strong> of the
+          weights' spread
+        </span>
+        <span>
+          7B model: <strong className="text-foreground">{((7e9 * bits) / 8 / 1e9).toFixed(1)} GB</strong> (vs 28 GB
+          at 32 bits)
+        </span>
+      </div>
+      <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        {bits <= 2
+          ? "At one or two bits, rounding after training destroys the model. Models this small in bits have to be trained that way from the start."
+          : bits <= 4
+            ? "Four bits is a common target for running models on consumer hardware, usually by quantizing after training."
+            : "Eight bits loses very little, which is why 8-bit formats are standard for inference and are being studied for training."}
+      </p>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -2082,6 +2637,13 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "ppo-clip-lab": PpoClipLabWidget,
   "sft-mask-lab": SftMaskLabWidget,
   "lora-dpo-lab": LoraDpoLabWidget,
+  "grpo-group-lab": GrpoGroupLabWidget,
+  "safety-layers": SafetyLayersWidget,
+  "spec-decode": SpecDecodeWidget,
+  "bits-per-byte": BitsPerByteWidget,
+  "shard-memory": ShardMemoryWidget,
+  "moe-bias-balance": MoeBiasBalanceWidget,
+  "low-bit": LowBitWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

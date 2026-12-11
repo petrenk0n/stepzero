@@ -118,6 +118,40 @@ describe("dashboard server security properties", () => {
     }
   });
 
+  test("GRPO and safety jobs reject every out-of-range or unknown argument", async () => {
+    const post = (body: unknown) =>
+      fetch(`${baseUrl}/api/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    // Only invalid specs are sent, so no job is ever started by this test.
+    const bad: Record<string, unknown>[] = [
+      { kind: "train_grpo", updates: 0 },
+      { kind: "train_grpo", updates: 2.5 },
+      { kind: "train_grpo", group_size: 1 },
+      { kind: "train_grpo", group_size: 500 },
+      { kind: "train_grpo", beta: -1 },
+      { kind: "train_grpo", lr: 5 },
+      { kind: "train_grpo", verifier: "none" },
+      { kind: "train_grpo", verifier: "strict; rm -rf /" },
+      { kind: "train_grpo", name: "../escape" },
+      { kind: "train_grpo", name: "--runs-dir=/tmp" },
+      { kind: "train_safety", variant: "jailbreak" },
+      { kind: "train_safety", variant: "refusal --steps 9" },
+      { kind: "train_safety", variant: "refusal", steps: 1e9 },
+      { kind: "train_safety", variant: "refusal", base_steps: "many" },
+      { kind: "train_safety", variant: "refusal", name: "a b" },
+      { kind: "train_everything" },
+    ];
+    for (const body of bad) {
+      const res = await post(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+    }
+    const jobs = (await (await fetch(`${baseUrl}/api/jobs`)).json()) as { activeJobId: string | null };
+    expect(jobs.activeJobId).toBeNull();
+  });
+
   test("POST /api/generate validates content type, run id, and sampling bounds", async () => {
     const post = (body: unknown, ct = "application/json") =>
       fetch(`${baseUrl}/api/generate`, {

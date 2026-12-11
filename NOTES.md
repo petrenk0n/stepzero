@@ -38,13 +38,13 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 05) a
 - [ ] **Lesson 11 (`LoRA vs Full-FT DPO`):** `scripts/train_dpo.py --lora-rank 8` vs `--lora-rank 0` — compare `reward_margin`, `pass_at_1`, and trainable parameter count
 - [ ] **Lesson 11 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `log_ratio_drift` climb when the reference tether weakens
 
+- [ ] **Lesson 12 (`GRPO vs its ablations`):** `scripts/train_grpo.py`, then `--no-baseline`, `--group-size 2`, and `--beta 0` — compare `pass_at_1`, `mixed_groups`, and `kl`
+- [ ] **Lesson 13 (`Gamed verifier`):** `scripts/train_grpo.py --verifier lenient` — watch verifier reward sit near `1.0` while `pass_at_1` does not improve
+- [ ] **Lesson 13 (`Injection and refusal ablation`):** `scripts/train_safety.py --variant user-only`, `refusal`, and `boundary` — compare the table at the end of each run's Logs, as trained and with refusal ablated
+
 ## Planned roadmap (upcoming lessons)
 
-### Milestone 4 (continued): RLVR and model safety
-- [ ] **Lesson 12 · RLVR and GRPO:** group-relative advantages (no value head), deterministic verifiers, multi-turn tool rollouts
-- [ ] **Lesson 13 · Model safety, reward hacking, and alignment failures:** reward hacking / specification gaming, KL drift & sycophancy, refusal vs helpfulness tradeoffs, prompt-injection / tool-output boundaries, and basic activation probing
-
-### Milestone 5: Frontier upgrades and multi-GPU scaling
+### Milestone 5: Frontier upgrades
 - [ ] **Lesson 14 · Modern residual, attention, and loop hybrids:** multi-stream residuals (`mHC`, as detailed in [Reflection AI's Beam 2 write-up](https://reflection.ai/blog/pretraining-beam2)), interleaved local (sliding-window) + global attention, and **Looped Transformers** (weight-tied recurrent depth, as used in [Thinking Machines' Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/))
-- [ ] **Lesson 15 · Multi-Token Prediction (MTP), `MuonH`, aux-loss-free MoE, and BPB:** MTP heads & speculative decoding (`GLAD-MTP` / DeepSeek MTP), weight-norm-constrained Muon (`MuonH`), dynamic router bias without `aux_loss`, native low-bit training notes (`NVFP4`/`MXFP8`), and tokenizer-independent Bits-per-Byte (`BPB`) evaluation
-- [ ] **Lesson 16 · Multi-GPU scaling:** DDP vs FSDP2 (weight, gradient, and optimizer sharding)
+
+Speculative decoding, multi-token prediction (GLAD-MTP), bits per byte, loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons.

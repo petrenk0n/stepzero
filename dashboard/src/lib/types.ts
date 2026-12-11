@@ -1,7 +1,7 @@
 export interface RunMeta {
   id: string;
   name: string;
-  type: "pretrain" | "sft" | "dpo" | "rlvr" | string;
+  type: "pretrain" | "sft" | "dpo" | "rlvr" | "safety" | string;
   status: "running" | "completed" | "failed" | string;
   tags: string[];
   host?: string;
@@ -91,7 +91,9 @@ export type JobKind =
   | "train_m1"
   | "train_ppo"
   | "train_sft"
-  | "train_dpo";
+  | "train_dpo"
+  | "train_grpo"
+  | "train_safety";
 export type JobStatus = "running" | "completed" | "failed" | "stopped";
 
 export interface SourceFileEntry {
