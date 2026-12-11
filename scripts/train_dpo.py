@@ -1,4 +1,4 @@
-"""Milestone 4 (Lesson 11): LoRA from scratch and Direct Preference Optimization (DPO)."""
+"""Milestone 4 (Lesson 12): LoRA from scratch and Direct Preference Optimization (DPO)."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def evaluate_dpo(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="StepZero Lesson 11: LoRA + DPO trainer")
+    p = argparse.ArgumentParser(description="StepZero Lesson 12: LoRA + DPO trainer")
     p.add_argument("--name", type=str, default="m4-dpo-lora-r8")
     p.add_argument("--steps", type=int, default=120)
     p.add_argument("--batch-size", type=int, default=16)

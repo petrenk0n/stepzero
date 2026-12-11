@@ -1,4 +1,4 @@
-"""Tests for the RLVR / GRPO pieces in lab/rlvr.py (Lesson 12)."""
+"""Tests for the RLVR / GRPO pieces in lab/rlvr.py (Lesson 13)."""
 
 from __future__ import annotations
 

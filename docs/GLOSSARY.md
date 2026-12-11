@@ -45,6 +45,11 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **Ablation** — A controlled experiment where you change one variable (e.g., `AdamW -> Muon` or `qk_norm: False -> True`) while holding everything else fixed, then compare curves side by side.
 - **FLOPs & `6ND`** — Floating-point operations. Dense training takes ~`2N` FLOPs forward + `4N` backward = `6N` FLOPs per token (plus `12 * L * H * head_dim * T` for attention).
 - **MFU (Model FLOPs Utilization)** — `(Actual training FLOPs/sec) / (Hardware peak BF16 FLOPs/sec)`. Measures how efficiently your code uses the GPU; 35–55% on a single GPU is strong.
+- **BPE (Byte-Pair Encoding)** — Tokenizer training algorithm: start from single bytes and repeatedly merge the most frequent adjacent pair of tokens into a new token until the vocabulary reaches the target size.
+- **Bits per Byte** — Validation loss divided by `ln 2` times the average bytes per token. Measures how well a model predicts text in units that do not depend on its tokenizer, so models with different tokenizers can be compared.
+- **Confidence Interval** — The range a measured score could plausibly fall in given how many examples it was measured on. For an accuracy `p` on `n` questions the standard error is `sqrt(p(1-p)/n)`.
+- **Contamination** — Test questions appearing in a model's training data, so the test score measures memory instead of ability.
+- **Pass@k** — Share of tasks solved by at least one of `k` sampled attempts. Pass@1 is ordinary accuracy; larger `k` gives higher numbers for the same model.
 - **Perplexity (`exp(loss)`)** — Intuitive reading of cross-entropy loss: a loss of `3.0` means perplexity `e^3 ≈ 20`, roughly as uncertain as guessing uniformly among 20 likely next tokens.
 
 ## Reinforcement learning and post-training

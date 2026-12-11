@@ -128,12 +128,19 @@ class MemmapLoader:
         return x, y
 
 
+def uses_bf16(device: torch.device) -> bool:
+    return device.type == "cuda" and torch.cuda.is_bf16_supported()
+
+
 def autocast_ctx(device: torch.device):
-    if device.type == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        return torch.amp.autocast(device_type="cuda", dtype=dtype)
-    if device.type == "mps":
-        return torch.amp.autocast(device_type="mps", dtype=torch.float16)
+    """BF16 where the GPU has it, FP32 everywhere else. Never FP16.
+
+    FP16 needs a GradScaler to train and this trainer has none. Without one, Muon diverges
+    after a few hundred steps and AdamW ends at a clearly worse loss (measured on CUDA with
+    FP16 forced), so Apple Silicon and older NVIDIA GPUs train in FP32.
+    """
+    if uses_bf16(device):
+        return torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16)
     return nullcontext()
 
 
@@ -257,7 +264,7 @@ def main() -> None:
             "batch_size": args.batch_size,
             "grad_accum": args.grad_accum,
             "batch_tokens": batch_tokens,
-            "dtype": "bfloat16" if device.type == "cuda" else ("float16" if device.type == "mps" else "float32"),
+            "dtype": "bfloat16" if uses_bf16(device) else "float32",
             "compile": use_compile,
         },
     }

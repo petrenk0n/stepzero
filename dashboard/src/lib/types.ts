@@ -93,7 +93,9 @@ export type JobKind =
   | "train_sft"
   | "train_dpo"
   | "train_grpo"
-  | "train_safety";
+  | "train_safety"
+  | "train_tokenizer"
+  | "eval_study";
 export type JobStatus = "running" | "completed" | "failed" | "stopped";
 
 export interface SourceFileEntry {

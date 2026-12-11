@@ -2622,6 +2622,207 @@ const LowBitWidget = memo(function LowBitWidget() {
   );
 });
 
+const BPE_SAMPLE =
+  "the cat sat on the mat. the other cat sat on the other mat. then the cats chatted about the weather.";
+const WORD_RE = / ?\S+|\s/g;
+const CHIP_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+
+const BpeLabWidget = memo(function BpeLabWidget() {
+  const [text, setText] = useState(BPE_SAMPLE);
+  const [nMerges, setNMerges] = useState(12);
+
+  // The same algorithm as lab/tokenizer.py, written the slow obvious way: recount every
+  // pair after every merge. Token ids below 256 are bytes; merge i creates id 256 + i.
+  const { tokens, merges, vocab } = useMemo(() => {
+    const encoder = new TextEncoder();
+    const vocab: Uint8Array[] = Array.from({ length: 256 }, (_, b) => Uint8Array.of(b));
+    let words = (text.match(WORD_RE) ?? []).map((w) => Array.from(encoder.encode(w)));
+    const merges: { a: number; b: number; count: number }[] = [];
+    for (let m = 0; m < nMerges; m++) {
+      const counts = new Map<string, number>();
+      for (const w of words) {
+        for (let i = 0; i + 1 < w.length; i++) {
+          const key = `${w[i]},${w[i + 1]}`;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+      let best = "";
+      let bestCount = 1;
+      for (const [key, c] of counts) {
+        if (c > bestCount) {
+          best = key;
+          bestCount = c;
+        }
+      }
+      if (!best) break;
+      const [a, b] = best.split(",").map(Number);
+      const id = vocab.length;
+      vocab.push(Uint8Array.of(...vocab[a], ...vocab[b]));
+      merges.push({ a, b, count: bestCount });
+      words = words.map((w) => {
+        const out: number[] = [];
+        for (let i = 0; i < w.length; i++) {
+          if (i + 1 < w.length && w[i] === a && w[i + 1] === b) {
+            out.push(id);
+            i++;
+          } else {
+            out.push(w[i]);
+          }
+        }
+        return out;
+      });
+    }
+    return { tokens: words.flat(), merges, vocab };
+  }, [text, nMerges]);
+
+  const decoder = new TextDecoder();
+  const show = (id: number) => decoder.decode(vocab[id]).replace(/ /g, "·").replace(/\n/g, "⏎");
+  const nBytes = new TextEncoder().encode(text).length;
+
+  return (
+    <WidgetShell
+      title="Byte-pair encoding, one merge at a time"
+      subtitle="Each merge glues the most frequent adjacent pair of tokens into one new token. Edit the text or move the slider."
+    >
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value.slice(0, 400))}
+        rows={3}
+        spellCheck={false}
+        className="w-full resize-y rounded-lg border border-border bg-card px-3 py-2 font-mono text-[12.5px] text-foreground outline-none focus:border-ring"
+      />
+      <div className="mt-4">
+        <ControlSlider
+          label="Merges applied"
+          value={nMerges}
+          display={`${merges.length}${merges.length < nMerges ? " (no pair repeats any more)" : ""}`}
+          min={0}
+          max={60}
+          step={1}
+          onChange={setNMerges}
+        />
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-x-0.5 gap-y-1.5 rounded-lg border border-border bg-card p-3 font-mono text-[12.5px] leading-none">
+        {tokens.map((id, i) => (
+          <span
+            key={i}
+            className="rounded px-1 py-1 text-foreground"
+            style={{
+              background: `color-mix(in srgb, ${CHIP_COLORS[i % CHIP_COLORS.length]} ${id < 256 ? 14 : 34}%, transparent)`,
+            }}
+          >
+            {show(id)}
+          </span>
+        ))}
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          <strong className="text-foreground">{nBytes}</strong> bytes
+        </span>
+        <span>
+          <strong className="text-foreground">{tokens.length}</strong> tokens
+        </span>
+        <span>
+          <strong className="text-foreground">{(nBytes / Math.max(1, tokens.length)).toFixed(2)}</strong>{" "}
+          bytes per token
+        </span>
+        <span>
+          vocabulary <strong className="text-foreground">{256 + merges.length}</strong>
+        </span>
+      </div>
+
+      {merges.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5 text-[11.5px]">
+          {merges.map((m, i) => (
+            <span key={i} className="rounded border border-border px-1.5 py-0.5 font-mono text-muted-foreground">
+              {i + 1}. {show(m.a)} + {show(m.b)} → <span className="text-foreground">{show(256 + i)}</span>
+              <span className="opacity-60"> ×{m.count}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        A dot marks a space. Merges stay inside a word, and a word carries the space before it, so " the" and
+        "the" are different tokens.
+      </p>
+    </WidgetShell>
+  );
+});
+
+// 95% Wilson score interval for `p` measured on `n` yes/no questions.
+function wilson(p: number, n: number): [number, number] {
+  const z = 1.96;
+  const denom = 1 + (z * z) / n;
+  const center = (p + (z * z) / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / denom;
+  return [Math.max(0, center - half), Math.min(1, center + half)];
+}
+
+const EvalNoiseWidget = memo(function EvalNoiseWidget() {
+  const [accA, setAccA] = useState(0.7);
+  const [accB, setAccB] = useState(0.75);
+  const [logN, setLogN] = useState(2);
+  const n = Math.round(10 ** logN);
+
+  const variance = accA * (1 - accA) + accB * (1 - accB);
+  const gap = Math.abs(accA - accB);
+  // The gap is detectable at 95% when it exceeds 1.96 standard errors of the difference.
+  const noise = 1.96 * Math.sqrt(variance / n);
+  const needed = gap > 0 ? Math.ceil((1.96 * 1.96 * variance) / (gap * gap)) : Infinity;
+  const rows = [
+    { name: "Model A", acc: accA, ci: wilson(accA, n) },
+    { name: "Model B", acc: accB, ci: wilson(accB, n) },
+  ];
+
+  return (
+    <WidgetShell
+      title="How many questions does it take to tell two models apart?"
+      subtitle="Each bar is the range of scores a model with that true accuracy would plausibly get on a test this size."
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        <ControlSlider label="Model A true accuracy" value={accA} display={`${(accA * 100).toFixed(0)}%`} min={0.05} max={0.95} step={0.01} onChange={setAccA} />
+        <ControlSlider label="Model B true accuracy" value={accB} display={`${(accB * 100).toFixed(0)}%`} min={0.05} max={0.95} step={0.01} onChange={setAccB} />
+        <ControlSlider label="Questions in the test" value={logN} display={n.toLocaleString()} min={1} max={4} step={0.05} onChange={setLogN} />
+      </div>
+
+      <div className="mt-5 space-y-3">
+        {rows.map((r) => (
+          <div key={r.name} className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums">
+            <span className="w-16 shrink-0 text-muted-foreground">{r.name}</span>
+            <div className="relative h-4 flex-1 rounded bg-secondary">
+              <div
+                className="absolute inset-y-0 rounded bg-link/50"
+                style={{ left: `${r.ci[0] * 100}%`, width: `${(r.ci[1] - r.ci[0]) * 100}%` }}
+              />
+              <div className="absolute inset-y-[-2px] w-0.5 bg-foreground" style={{ left: `${r.acc * 100}%` }} />
+            </div>
+            <span className="w-28 shrink-0 text-right text-foreground">
+              {(r.ci[0] * 100).toFixed(0)}% to {(r.ci[1] * 100).toFixed(0)}%
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        The models differ by <strong className="text-foreground">{(gap * 100).toFixed(0)} points</strong>. On{" "}
+        {n.toLocaleString()} questions, chance alone moves the difference by up to{" "}
+        <strong className="text-foreground">{(noise * 100).toFixed(1)} points</strong>.{" "}
+        {gap === 0 ? (
+          "They are the same model, so any gap you measure is noise."
+        ) : gap > noise ? (
+          <span className="text-good">This test is large enough to show the difference.</span>
+        ) : (
+          <span className="text-warn">
+            This test cannot tell them apart. It would take about {needed.toLocaleString()} questions.
+          </span>
+        )}
+      </p>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -2644,6 +2845,8 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "shard-memory": ShardMemoryWidget,
   "moe-bias-balance": MoeBiasBalanceWidget,
   "low-bit": LowBitWidget,
+  "bpe-lab": BpeLabWidget,
+  "eval-noise": EvalNoiseWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

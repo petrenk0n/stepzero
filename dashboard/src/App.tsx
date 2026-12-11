@@ -28,7 +28,7 @@ type ViewTab = "metrics" | "rollouts" | "logs" | "config" | "wiki";
 // The server sends hardware readings every 2 seconds; keep the last two minutes for the header.
 const GPU_HISTORY = 60;
 
-const GROUP_ORDER: MetricGroup[] = ["objective", "rl", "safety", "system"];
+const GROUP_ORDER: MetricGroup[] = ["objective", "eval", "rl", "safety", "system"];
 const TABS: { id: ViewTab; label: string; info: string }[] = [
   {
     id: "metrics",

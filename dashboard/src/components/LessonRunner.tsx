@@ -54,9 +54,14 @@ interface ParsedRunSpec {
   baseline?: boolean;
   variant?: "naive" | "user-only" | "refusal" | "boundary";
   base_steps?: number;
+  vocab_size?: number;
+  seed?: number;
+  leak?: boolean;
 }
 
 const VALID_KINDS = new Set<JobKind>([
+  "train_tokenizer",
+  "eval_study",
   "verify_model",
   "bench_gpu",
   "bench_kv_cache",
@@ -152,6 +157,11 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.base_steps && Number.isFinite(Number(map.base_steps))) {
     spec.base_steps = Number(map.base_steps);
   }
+  if (map.vocab_size && Number.isFinite(Number(map.vocab_size))) {
+    spec.vocab_size = Number(map.vocab_size);
+  }
+  if (map.seed !== undefined && Number.isFinite(Number(map.seed))) spec.seed = Number(map.seed);
+  if (map.leak === "true") spec.leak = true;
   return spec;
 }
 
@@ -233,6 +243,15 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     parts.push(`--variant ${variant}`);
     return parts.join(" ");
   }
+  if (spec.kind === "train_tokenizer" || spec.kind === "eval_study") {
+    const parts = [`PYTHONPATH=. python ${SCRIPT_PATHS[spec.kind]}`];
+    if (spec.name) parts.push(`--name ${spec.name}`);
+    if (spec.vocab_size !== undefined) parts.push(`--vocab-size ${spec.vocab_size}`);
+    if (spec.steps !== undefined) parts.push(`--steps ${spec.steps}`);
+    if (spec.seed !== undefined) parts.push(`--seed ${spec.seed}`);
+    if (spec.leak) parts.push("--leak");
+    return parts.join(" ");
+  }
   const name = spec.name ?? `m1-${preset}-${spec.optim ?? "adamw"}`;
   const parts = [
     "PYTHONPATH=. python scripts/train_m1.py",
@@ -269,6 +288,8 @@ const SCRIPT_PATHS: Record<JobKind, string> = {
   train_dpo: "scripts/train_dpo.py",
   train_grpo: "scripts/train_grpo.py",
   train_safety: "scripts/train_safety.py",
+  train_tokenizer: "scripts/train_tokenizer.py",
+  eval_study: "scripts/eval_study.py",
 };
 
 const SOURCE_CACHE = new Map<JobKind, SourceFileEntry[]>();
@@ -544,10 +565,15 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         if (spec.beta !== undefined) payload.beta = spec.beta;
         if (spec.lr !== undefined) payload.lr = spec.lr;
       }
-      if (spec.kind === "train_grpo" || spec.kind === "train_safety") {
+      if (
+        spec.kind === "train_grpo" ||
+        spec.kind === "train_safety" ||
+        spec.kind === "train_tokenizer" ||
+        spec.kind === "eval_study"
+      ) {
         for (const key of [
           "name", "updates", "group_size", "beta", "lr", "verifier", "baseline",
-          "variant", "steps", "base_steps",
+          "variant", "steps", "base_steps", "vocab_size", "seed", "leak",
         ] as const) {
           if (spec[key] !== undefined) payload[key] = spec[key];
         }

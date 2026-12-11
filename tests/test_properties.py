@@ -25,8 +25,20 @@ from lab.post_train import (
     post_train_model_config,
 )
 from lab.rl import VectorCartPole, compute_gae
-from scripts.train_m1 import PRESETS, load_cached_peak_tflops
+from scripts.train_m1 import PRESETS, autocast_ctx, load_cached_peak_tflops
 from scripts.train_ppo import evaluate_policy
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps", "cuda"])
+@pytest.mark.parametrize("bf16", [True, False])
+def test_property_training_never_autocasts_to_fp16(monkeypatch, device: str, bf16: bool) -> None:
+    """FP16 without a GradScaler makes Muon diverge, so training is BF16 or plain FP32."""
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
+    ctx = autocast_ctx(torch.device(device))
+    if device == "cuda" and bf16:
+        assert ctx.fast_dtype is torch.bfloat16
+    else:
+        assert not isinstance(ctx, torch.amp.autocast)
 
 
 @pytest.mark.parametrize("n_experts,top_k", [(2, 1), (4, 1), (8, 1), (4, 2), (8, 2)])

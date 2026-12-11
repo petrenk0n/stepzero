@@ -1,8 +1,8 @@
-# Lesson 03: Modern attention
+# Lesson 04: Modern attention
 
 **Files:** `lab/model.py` (`precompute_rope`, `apply_rope`, `GroupedQueryAttention`)
 
-Attention is the only place in a Transformer where tokens talk to each other—MLPs process each token completely independently. Most modern decoder-only LLMs (Llama 3, Qwen, Gemma, Mistral) combine three upgrades over the 2017 attention block: **RoPE**, **Grouped-Query Attention (GQA)**, and **Flash SDPA** (while DeepSeek-V2/V3 push KV compression further with MLA, covered in Lesson 08).
+Attention is the only place in a Transformer where tokens exchange information. MLPs process each token independently. Most modern decoder-only LLMs (Llama 3, Qwen, Gemma, Mistral) combine three upgrades over the 2017 attention block: **RoPE**, **Grouped-Query Attention (GQA)**, and **Flash SDPA**. DeepSeek-V2/V3 compress the KV cache further with MLA, covered in Lesson 09.
 
 ## 1. What attention actually computes
 
@@ -17,9 +17,9 @@ $$
 \text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q K^\top}{\sqrt{d_k}} + M_{\text{causal}}\right) V
 $$
 
-The **causal mask** ($M_{\text{causal}}$ sets future positions $n > m$ to $-\infty$) prevents a token from peeking ahead during training.
+The **causal mask** ($M_{\text{causal}}$ sets future positions $n > m$ to $-\infty$) stops a token from seeing later tokens during training.
 
-Here is the exact path inside `GroupedQueryAttention.forward()` (`lab/model.py`):
+The path inside `GroupedQueryAttention.forward()` (`lab/model.py`):
 
 ```mermaid
 flowchart LR
@@ -51,31 +51,31 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
     return torch.stack((out_even, out_odd), dim=-1).flatten(-2)
 ```
 
-Why rotation works so well:
-- **Exact relative distance:** when $Q$ at position $m$ is rotated by $m\omega$ and $K$ at position $n$ is rotated by $n\omega$, their inner product depends **only on $(m - n)$** (asserted directly in `tests/test_model.py`):
+What rotation gives you:
+- **Exact relative distance:** when $Q$ at position $m$ is rotated by $m\omega$ and $K$ at position $n$ is rotated by $n\omega$, their inner product depends only on $(m - n)$ (asserted in `tests/test_model.py`):
 
 $$
 \langle R_m q,\; R_n k \rangle = q^\top R_{n - m} k
 $$
 
   Token 10 attending to token 7 sees the same geometric relationship as token 500 attending to token 497.
-- **Multi-scale clocks:** early pairs rotate quickly (`ω ≈ 1`, sharp local syntax over 1–5 tokens), while later pairs rotate slowly (`ω ≈ 1/10000`, coarse long-range document structure).
-- **Zero extra parameters:** `rope_cos` and `rope_sin` are deterministic buffers—nothing to learn or store in checkpoints.
+- **Multi-scale clocks:** early pairs rotate quickly (`ω ≈ 1`, so they tell apart positions a token or two away), while later pairs rotate slowly (`ω ≈ 1/10000`, so they change only across thousands of tokens).
+- **Zero extra parameters:** `rope_cos` and `rope_sin` are deterministic buffers, with nothing to learn or store in checkpoints.
 
 ## 3. Grouped-Query Attention (GQA)
 
-In classic **Multi-Head Attention (MHA)**, if you have `12` Query heads, you also compute and cache `12` Key heads and `12` Value heads. During autoregressive generation, reading that KV cache from GPU memory for every single generated token is the main speed bottleneck.
+In classic **Multi-Head Attention (MHA)**, if you have `12` Query heads, you also compute and cache `12` Key heads and `12` Value heads. During autoregressive generation, reading that KV cache from GPU memory for every generated token is the main speed bottleneck.
 
 **Grouped-Query Attention (GQA)** keeps all `12` Query heads, but shares a smaller number of Key/Value heads across groups of queries:
 - **MHA (`n_kv_heads = n_heads`):** `12` Q heads, `12` KV heads (`1:1`). Largest KV cache.
-- **GQA (`n_kv_heads = 4` in our `small` preset):** `12` Q heads share `4` KV heads (`3:1`). **3× smaller KV cache** with almost identical loss.
+- **GQA (`n_kv_heads = 4` in our `small` preset):** `12` Q heads share `4` KV heads (`3:1`). 3× smaller KV cache with almost identical loss.
 - **MQA (`n_kv_heads = 1`):** all `12` Q heads share `1` KV head (`12:1`). Smallest KV cache, slight quality tradeoff.
 
 ```widget
 rope-gqa
 ```
 
-Notice how `lab/model.py` implements GQA without wasting memory duplicating `K` and `V`:
+`lab/model.py` implements GQA without duplicating `K` and `V` in memory:
 
 ```python
 q = self.wq(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)     # (B, H, T, D)
@@ -87,17 +87,17 @@ y = F.scaled_dot_product_attention(
 )
 ```
 
-Passing `enable_gqa=True` tells PyTorch's FlashAttention kernel to index each shared KV head directly on-chip rather than calling `repeat_interleave` to materialize full-size copies in VRAM.
+Passing `enable_gqa=True` tells PyTorch that `k` and `v` have fewer heads than `q` and that each one is shared by `n_rep` query heads. PyTorch's documentation defines it as equivalent to calling `repeat_interleave` on `k` and `v` yourself. The savings from GQA come from elsewhere: `wk` and `wv` are smaller, and the KV cache stores `n_kv_heads` heads per token instead of `n_heads`.
 
 ## 4. Flash SDPA: why attention fits in VRAM
 
 Written naively in PyTorch, attention computes `scores = (q @ k.transpose(-2, -1)) / sqrt(d)`, which materializes a `(B, H, T, T)` matrix in GPU VRAM. Doubling context length `T` quadruples attention memory (`O(T²)`).
 
-`F.scaled_dot_product_attention` dispatches to **FlashAttention** on CUDA GPUs. It computes the **same mathematical output** by tiling `Q`, `K`, and `V` into small blocks that stay inside ultra-fast on-chip SRAM, running an online softmax as blocks stream past—cutting attention memory from `O(T²)` down to `O(T)` and running several times faster because it avoids round-tripping the huge score matrix to HBM VRAM.
+`F.scaled_dot_product_attention` dispatches to **FlashAttention** on CUDA GPUs. It computes the same output by tiling `Q`, `K`, and `V` into small blocks that stay inside fast on-chip SRAM and running an online softmax as the blocks pass through. This cuts attention memory from `O(T²)` to `O(T)` and runs faster (the FlashAttention paper reports a 3× training speedup for GPT-2 at 1K context), because the full score matrix never makes a round trip to HBM VRAM.
 
 ## 5. Run the GQA vs MHA ablation
 
-Train two identical models on the same data and seed, changing only `n_kv_heads`—one using our default GQA ratio, and one using full MHA (`n_kv_heads = n_heads`). Run both cards below and compare them in **Metrics** and **Config**:
+Train two identical models on the same data and seed, changing only `n_kv_heads`: one with our default GQA ratio and one with full MHA (`n_kv_heads = n_heads`). Run both cards below and compare them in **Metrics** and **Config**:
 
 ```run
 kind: train_m1
@@ -115,9 +115,9 @@ n_kv_heads: mha
 ```
 
 Select both runs in the sidebar and check:
-- **Metrics → Validation loss & Training loss:** how close is GQA to full MHA even with 3× fewer KV heads?
+- **Metrics → Validation loss & Training loss:** see how close GQA gets to full MHA with 3× fewer KV heads.
 - **Metrics → Throughput & Peak VRAM:** compare `tok/s` and memory footprint.
-- **Config:** check `model.n_kv_heads` and `model.params_m` to see the exact architectural delta.
+- **Config:** check `model.n_kv_heads` and `model.params_m` to see what differs between the two models.
 
 ## 6. Check yourself
 
@@ -126,16 +126,16 @@ Select both runs in the sidebar and check:
    <details>
    <summary>Show answer</summary>
 
-   It stays **identical**. Rotating `Q` by `m·ω` and `K` by `n·ω` shifts their angle difference to `(m - n)·ω`. Since `(112 - 105) = (12 - 5) = 7`, the relative angle and dot product do not change at all.
+   It stays the same. Rotating `Q` by `m·ω` and `K` by `n·ω` shifts their angle difference to `(m - n)·ω`. Since `(112 - 105) = (12 - 5) = 7`, the relative angle and dot product do not change.
 
    </details>
 
-2. **Why `enable_gqa=True` matters:** In `GroupedQueryAttention`, why pass `enable_gqa=True` to `F.scaled_dot_product_attention` instead of doing `k = k.repeat_interleave(n_rep, dim=1)` before calling attention?
+2. **Where GQA saves memory:** `enable_gqa=True` is defined as equivalent to `k = k.repeat_interleave(n_rep, dim=1)` before attention. If the attention call itself is equivalent, where does GQA's saving come from?
 
    <details>
    <summary>Show answer</summary>
 
-   `repeat_interleave` allocates and writes `n_rep` full copies of `K` and `V` in GPU VRAM (wasting memory and bandwidth). `enable_gqa=True` lets the fused Flash SDPA kernel read each shared KV head directly without materializing duplicate tensors.
+   From what is stored, not from the attention call. The projections `wk` and `wv` produce `n_kv_heads` heads instead of `n_heads`, so they have fewer parameters. During generation the KV cache keeps `n_kv_heads` heads for every past token, which is `3×` less memory in our model. The flag only saves you from writing the `repeat_interleave` yourself.
 
    </details>
 
@@ -144,7 +144,7 @@ Select both runs in the sidebar and check:
    <details>
    <summary>Show answer</summary>
 
-   It **doubles** (`2×`). KV-cache size is `2 × n_layers × B × n_kv_heads × seq_len × head_dim × bytes_per_elem`, which scales linearly with `n_kv_heads` (and is completely independent of `n_heads` once `head_dim` is fixed).
+   It doubles (`2×`). KV-cache size is `2 × n_layers × B × n_kv_heads × seq_len × head_dim × bytes_per_elem`, which scales linearly with `n_kv_heads` (and does not depend on `n_heads` once `head_dim` is fixed).
 
    </details>
 

@@ -4,12 +4,12 @@
 
 ## 1. Where the parameters live
 
-Before a single gradient step runs, you define a **`ModelConfig`**. Those numbers dictate:
-1. The exact shape of every weight matrix in the model (and therefore the total parameter count).
+Before any gradient step runs, you define a **`ModelConfig`**. Its numbers set:
+1. The shape of every weight matrix in the model (and therefore the total parameter count).
 2. How much VRAM the model uses during training and inference.
 3. How fast it runs on your GPU's Tensor Cores.
 
-Here is where our **114.15M** parameters in `lab/model.py` actually live:
+The `114.15M` parameters in `lab/model.py` are distributed like this:
 
 | Component | Shape / Formula | Params | Share |
 | --- | --- | --- | --- |
@@ -18,9 +18,9 @@ Here is where our **114.15M** parameters in `lab/model.py` actually live:
 | **12× SwiGLU MLP** (`gate, up, down`) | `12 × (3 × 768 × 2048)` | `56.62M` | `49.6%` |
 | **RMSNorms** (25 norms total) | tiny 1D vectors | `0.02M` | `<0.1%` |
 
-Notice two things right away:
-- **Most of an LLM's "knowledge" lives in the MLPs** (`~75%` of the Transformer block weights, `~50%` of the whole model).
-- **`seq_len`, `rope_theta`, and `norm_eps` add ZERO parameters**—they control context window, RoPE rotation speeds, and numerical stability.
+Two things to notice:
+- Most of an LLM's "knowledge" lives in the MLPs (`~75%` of the Transformer block weights, `~50%` of the whole model).
+- `seq_len`, `rope_theta`, and `norm_eps` add no parameters. They control context window, RoPE rotation speeds, and numerical stability.
 
 ```widget
 model-sizer
@@ -32,15 +32,15 @@ model-sizer
    - Keeps models neither too deep-and-skinny (slow latency, unstable) nor too wide-and-shallow (weaker multi-step reasoning).
    - Ours: `768 / 12 = 64` · Llama 3 8B: `4096 / 32 = 128` · GPT-3 175B: `12288 / 96 = 128`.
 2. **`head_dim` is almost always `64` or `128`:**
-   - FlashAttention GPU kernels are optimized specifically for `64` (small models) or `128` (7B+ models). Once you pick `d_model`, `n_heads = d_model // head_dim`.
+   - This is a convention more than a law: small models usually use `64`, and models of 7B and up usually use `128` (Llama 3 8B: `4096 / 32 = 128`). Once you pick `d_model`, `n_heads = d_model // head_dim`.
 3. **GQA Ratio (`n_heads / n_kv_heads ≈ 3× to 8×`):**
    - `n_kv_heads` must evenly divide `n_heads`. Ours is `12 / 4 = 3×`; Llama 3 8B is `32 / 8 = 4×`; Llama 3 70B is `64 / 8 = 8×`.
 4. **SwiGLU `d_ff ≈ (8/3) × d_model` (rounded to a multiple of 64/128):**
-   - Original Transformers had **2** MLP matrices with `4 × d_model` (`2 × 4 = 8`). SwiGLU has **3** matrices (`gate, up, down`), so `(8/3)` keeps the same parameter budget (`3 × 8/3 = 8`). For `d_model = 768`, `768 × 8/3 = 2048` cleanly.
+   - Original Transformers had 2 MLP matrices with `4 × d_model` (`2 × 4 = 8`). SwiGLU has 3 matrices (`gate, up, down`), so `(8/3)` keeps the same parameter budget (`3 × 8/3 = 8`). For `d_model = 768`, `768 × 8/3 = 2048` with no rounding.
 5. **Pad dimensions to multiples of `64` or `128`:**
-   - GPT-2's tokenizer has `50,257` tokens, but we set `vocab_size = 50,304` (`+47` unused slots) purely because `50,304` divides evenly by `64` and `128`, keeping NVIDIA Tensor Cores at peak speed.
+   - GPT-2's tokenizer has `50,257` tokens, but we set `vocab_size = 50,304` (`+47` unused slots) because `50,304` divides evenly by `64` and `128`. nanoGPT pads its vocabulary the same way. GPU kernels tend to run best on round sizes, though the gain from this one change is small.
 6. **`tie_embeddings`:**
-   - **Small models (<1B):** tie `tok_emb` and `lm_head` (otherwise embeddings eat half the model). **Large models (7B+):** untie them—embeddings become a tiny % of total weights and untying slightly improves quality.
+   - **Small models (<1B):** tie `tok_emb` and `lm_head` (otherwise embeddings eat half the model). **Large models (7B+):** untie them. Embeddings become a small share of total weights and untying slightly improves quality.
 
 ## 3. Walking through `Transformer.forward()` (`lab/model.py`)
 
@@ -53,7 +53,7 @@ flowchart LR
     H --> L["Cross-Entropy Loss<br/>ignore -100"]
 ```
 
-This 20-line method is the entire forward pass of a modern LLM:
+This 20-line method is the whole forward pass:
 
 ```python
 # idx:     (B, T)        integer token IDs, e.g. (16, 1024)
@@ -85,11 +85,11 @@ $$
 \mathcal{L}_0 = -\ln\!\left(\frac{1}{V}\right) = \ln(50{,}304) \approx 10.83
 $$
 
-- **Sanity check:** If you launch a brand-new pretraining run and step-0 loss is `2.0` or `45.0` instead of `~10.83`, you immediately know something is broken (data leakage, bad init scale, or wrong loss calculation).
+- **Sanity check:** If you launch a new pretraining run and step-0 loss is `2.0` or `45.0` instead of `~10.83`, something is broken (data leakage, bad init scale, or wrong loss calculation).
 
 ## 4. Verify on your hardware
 
-Run `scripts/verify_model.py` directly below (or from the repo root in your terminal / coding agent) to inspect the exact parameter breakdown and step-0 random loss (`≈ 10.83`) on your device:
+Run `scripts/verify_model.py` below (or from the repo root in your terminal / coding agent) to see the parameter breakdown and step-0 random loss (`≈ 10.83`) on your device:
 
 ```run
 kind: verify_model
@@ -103,7 +103,7 @@ preset: small
    <details>
    <summary>Show answer</summary>
 
-   You added `50,304 × 768 ≈ 38.6M` parameters (counted once because `tok_emb` and `lm_head` are tied; if untied it would be `~77.3M`). At step 0, random weights spread probability uniformly across the vocabulary, so expected loss shifts from `ln(50,304) ≈ 10.83` up to `ln(100,608) ≈ 11.52` (exactly `+ln(2) ≈ +0.693`).
+   You added `50,304 × 768 ≈ 38.6M` parameters (counted once because `tok_emb` and `lm_head` are tied; if untied it would be `~77.3M`). At step 0, random weights spread probability uniformly across the vocabulary, so expected loss shifts from `ln(50,304) ≈ 10.83` up to `ln(100,608) ≈ 11.52` (a shift of `+ln(2) ≈ +0.693`).
 
    </details>
 
@@ -112,16 +112,16 @@ preset: small
    <details>
    <summary>Show answer</summary>
 
-   A classic Transformer MLP has **2** matrices (`up` and `down`), so `4 × d_model` uses `2 × 4 = 8` matrix-units of parameters. SwiGLU adds a third gating matrix (`gate`, `up`, `down`), so shrinking the hidden width to `(8/3) × d_model` keeps the same parameter budget (`3 × 8/3 = 8`).
+   A classic Transformer MLP has 2 matrices (`up` and `down`), so `4 × d_model` uses `2 × 4 = 8` matrix-units of parameters. SwiGLU adds a third gating matrix (`gate`, `up`, `down`), so shrinking the hidden width to `(8/3) × d_model` keeps the same parameter budget (`3 × 8/3 = 8`).
 
    </details>
 
-3. **Spot the bug:** Suppose you start training a brand-new 150M model from random weights and within the first few dozen steps the loss is already `0.02`. What bug did you almost certainly write in your dataloader (`x` and `targets`)?
+3. **Spot the bug:** Suppose you start training a new 150M model from random weights and within the first few dozen steps the loss is already `0.02`. What bug did you most likely write in your dataloader (`x` and `targets`)?
 
    <details>
    <summary>Show answer</summary>
 
-   You forgot to **shift `targets` by 1 token** (`targets = x` instead of `x = chunk[:-1], y = chunk[1:]`), so the model is just copying the current input token to the output instead of predicting the *next* token—a classic silent data-leakage bug.
+   You forgot to shift `targets` by 1 token (`targets = x` instead of `x = chunk[:-1], y = chunk[1:]`), so the model copies the current input token to the output instead of predicting the next one. This is a common data-leakage bug, and it raises no error.
 
    </details>
 

@@ -28,12 +28,16 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `lab/post_train.py` | Byte chat tokenizer with `-100` masking, `LoRALinear` (apply & merge), and `dpo_loss` |
 | `lab/rlvr.py` | Multi-turn tool rollouts, verifiers, group advantages, and the GRPO loss |
 | `lab/safety.py` | Toy agents for refusals and prompt injection, activation probes, and refusal ablation |
+| `lab/tokenizer.py` | Byte-pair encoding from scratch: learn merges, encode, decode |
+| `lab/evals.py` | A closed-book arithmetic task, exact-match grading, and confidence intervals |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
 | `scripts/train_ppo.py` | Fast PPO training and clipping/entropy ablations logging live into the dashboard |
 | `scripts/train_sft.py` | Multi-turn tool-use SFT with masked (`-100`) vs unmasked ablation |
 | `scripts/train_dpo.py` | LoRA vs full-weight DPO and `β` KL-regularization ablations |
 | `scripts/train_grpo.py` | RL with a verifiable reward (GRPO), with baseline, group-size, KL, and verifier ablations |
 | `scripts/train_safety.py` | Trains a toy agent, attacks it, probes it, and ablates its refusals |
+| `scripts/train_tokenizer.py` | Trains a BPE tokenizer, then the same small model on its tokens, reporting bits per byte |
+| `scripts/eval_study.py` | Trains one model and scores it six ways, with an optional leaked test set |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
@@ -149,39 +153,42 @@ Python script and `lab/` module behind it before you click **Run** (or launch fr
 **+ New** button, your terminal, or a coding agent). Everything streams into Metrics,
 Rollouts, and Logs.
 
-![Lesson 04 in the Labs tab: an interactive KV-cache plot above a runnable benchmark card](./assets/labs-preview.png)
+![Lesson 05 in the Labs tab: an interactive KV-cache plot above a runnable benchmark card](./assets/labs-preview.png)
 
 Available now:
 
 - **00 · How a model learns.** Loss, gradients, and learning rate, with interactive plots.
 - **01 · Sizing a model and the forward pass.** Where the parameters go, and a KV-cache
   calculator.
-- **02 · Training stability.** Pre-Norm, RMSNorm fp32 upcasting, `1/sqrt(2L)` init, and
+- **02 · Tokenization.** Byte-pair encoding from scratch, what vocabulary size costs and
+  buys, and three tokenizers compared in bits per byte.
+- **03 · Training stability.** Pre-Norm, RMSNorm fp32 upcasting, `1/sqrt(2L)` init, and
   QK-Norm with a high-LR ablation.
-- **03 · Modern attention.** RoPE relative rotations, Grouped-Query Attention, and Flash
+- **04 · Modern attention.** RoPE relative rotations, Grouped-Query Attention, and Flash
   SDPA with a GQA vs MHA ablation.
-- **04 · Inference and the KV cache.** Prefill vs decode, static `KVCache`, temperature
+- **05 · Inference and the KV cache.** Prefill vs decode, static `KVCache`, temperature
   and top-p sampling, and a live cache speedup benchmark.
-- **05 · Inside one training step.** BF16 mixed precision, gradient accumulation, VRAM
+- **06 · Inside one training step.** BF16 mixed precision, gradient accumulation, VRAM
   accounting, `torch.compile`, and MFU with a compiled vs eager ablation.
-- **06 · Optimizers and learning-rate schedules.** AdamW, hybrid Muon (Newton-Schulz
+- **07 · Optimizers and learning-rate schedules.** AdamW, hybrid Muon (Newton-Schulz
   orthogonalization), and WSD vs Cosine schedules with a live AdamW vs Muon ablation.
-- **07 · Mixture-of-Experts (MoE).** Top-k routing, active vs total parameters, Switch
+- **08 · Mixture-of-Experts (MoE).** Top-k routing, active vs total parameters, Switch
   load-balancing loss, and a Dense vs MoE / expert-collapse ablation.
-- **08 · Multi-Head Latent Attention (MLA).** Low-rank KV compression (`c_kv`), decoupled
+- **09 · Multi-Head Latent Attention (MLA).** Low-rank KV compression (`c_kv`), decoupled
   RoPE, static `MLACache`, and a GQA vs MLA ablation.
-- **09 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
+- **10 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
   zero-dependency vectorized CartPole environment with clipping and entropy ablations.
-- **10 · SFT and `-100` loss masking.** Multi-turn chat templates, masking prompt and
+- **11 · SFT and `-100` loss masking.** Multi-turn chat templates, masking prompt and
   tool-output tokens, and a masked vs unmasked SFT ablation with live Rollouts.
-- **11 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
+- **12 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
   weight merging, preference pairs, and LoRA vs full fine-tune and `β` KL-drift ablations.
-
-- **12 · RLVR and GRPO.** Multi-turn tool rollouts scored by a verifier, group-relative
+- **13 · RLVR and GRPO.** Multi-turn tool rollouts scored by a verifier, group-relative
   advantages, and the KL penalty, starting from a model fine-tuned on sloppy demonstrations.
-- **13 · Model safety, reward hacking, and prompt injection.** A verifier that gets gamed,
+- **14 · Model safety, reward hacking, and prompt injection.** A verifier that gets gamed,
   four toy agents attacked through their tool output, activation probes, and why a
   refusal-ablated ("abliterated") model is a dangerous agent.
+- **15 · Evaluation.** One model scored six ways, error bars, seed noise, a leaked test
+  set, and what to ask of any reported number.
 
 Coming next: one more hands-on lesson on newer architecture ideas (multi-stream residuals,
 interleaved local and global attention, and looped Transformers).

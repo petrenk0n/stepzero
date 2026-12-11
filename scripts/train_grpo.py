@@ -1,4 +1,4 @@
-"""Milestone 4 (Lesson 12): RL with verifiable rewards using GRPO on multi-turn tool use."""
+"""Milestone 4 (Lesson 13): RL with verifiable rewards using GRPO on multi-turn tool use."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def evaluate(model: Transformer, tok: ByteChatTokenizer, val: list[dict], verifi
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="StepZero Lesson 12: GRPO with a verifiable reward")
+    p = argparse.ArgumentParser(description="StepZero Lesson 13: GRPO with a verifiable reward")
     p.add_argument("--name", type=str, default="m4-grpo")
     p.add_argument("--updates", type=int, default=80)
     p.add_argument("--warmup-steps", type=int, default=800, help="SFT steps before RL starts")

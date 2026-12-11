@@ -100,7 +100,7 @@ export function getXValue(pt: MetricPoint, mode: "step" | "tokens" | "wall_time"
   return pt.step;
 }
 
-export type MetricGroup = "objective" | "rl" | "safety" | "system";
+export type MetricGroup = "objective" | "eval" | "rl" | "safety" | "system";
 
 export interface ChartSpec {
   key: string;
@@ -113,6 +113,7 @@ export interface ChartSpec {
 
 export const GROUP_LABELS: Record<MetricGroup, string> = {
   objective: "Loss and optimization",
+  eval: "Evaluation",
   rl: "Policy",
   safety: "Safety",
   system: "System",
@@ -134,6 +135,37 @@ export const KNOWN_CHARTS: ChartSpec[] = [
       "Loss on held-out text the model never trains on. If training loss keeps falling while validation loss rises, the model is overfitting.",
     group: "objective",
     allowLog: true,
+  },
+  {
+    key: "bits_per_byte",
+    title: "Bits per byte (validation)",
+    description:
+      "Validation loss divided by the text each token covers. Unlike loss per token, this can be compared between models that use different tokenizers. Lower is better.",
+    group: "objective",
+  },
+  {
+    key: "fresh_acc",
+    title: "Accuracy, 1,000 fresh questions",
+    description:
+      "Share of 1,000 held-out questions answered exactly right with greedy decoding. This is the measurement to trust.",
+    group: "eval",
+    domain: [0, 1],
+  },
+  {
+    key: "small_sample_acc",
+    title: "Accuracy, first 20 questions",
+    description:
+      "The same model scored on only the first 20 of those questions. The jumps come from the small sample, not from the model changing.",
+    group: "eval",
+    domain: [0, 1],
+  },
+  {
+    key: "public_acc",
+    title: "Accuracy, public test set",
+    description:
+      "Score on the 200-question public test set. If that set leaked into training, this climbs above the fresh-question score.",
+    group: "eval",
+    domain: [0, 1],
   },
   {
     key: "grad_norm",

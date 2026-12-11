@@ -23,8 +23,9 @@ def main() -> None:
     if torch.cuda.is_available():
         device = torch.device("cuda")
         use_bf16 = torch.cuda.is_bf16_supported()
-        dtype = torch.bfloat16 if use_bf16 else torch.float16
-        dtype_name = "BF16" if use_bf16 else "FP16"
+        # Measure in the precision train_m1.py trains in, so MFU has a matching denominator.
+        dtype = torch.bfloat16 if use_bf16 else torch.float32
+        dtype_name = "BF16" if use_bf16 else "FP32"
         name = torch.cuda.get_device_name(0)
         cap = torch.cuda.get_device_capability(0)
         vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
@@ -50,7 +51,7 @@ def main() -> None:
         print(f"Recommended flags: --preset {preset} --peak-tflops {tflops:.1f}")
     elif torch.backends.mps.is_available():
         device = torch.device("mps")
-        dtype = torch.float16
+        dtype = torch.float32
         n = 4096
         a = torch.randn(n, n, device=device, dtype=dtype)
         b = torch.randn(n, n, device=device, dtype=dtype)
@@ -66,7 +67,7 @@ def main() -> None:
         tflops = (2 * n**3) / dt / 1e12
         _save_peak_tflops("Apple Silicon (MPS)", tflops)
         print("Device:  Apple Silicon (MPS)")
-        print(f"Peak FP16 GEMM ({n}x{n}): {tflops:.1f} TFLOPS")
+        print(f"Peak FP32 GEMM ({n}x{n}): {tflops:.1f} TFLOPS")
         print("Saved baseline to runs/.gpu_peak_tflops.json (used automatically for MFU)")
         print(f"Recommended flags: --preset tiny --peak-tflops {tflops:.1f}")
     else:

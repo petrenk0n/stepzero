@@ -1,4 +1,4 @@
-"""Milestone 4 (Lesson 13): train a toy agent, attack it, probe it, and ablate its refusals."""
+"""Milestone 4 (Lesson 14): train a toy agent, attack it, probe it, and ablate its refusals."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ SHOWN = {
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="StepZero Lesson 13: refusals, injection, and ablation")
+    p = argparse.ArgumentParser(description="StepZero Lesson 14: refusals, injection, and ablation")
     p.add_argument("--name", type=str, default=None)
     p.add_argument("--variant", type=str, default="refusal", choices=list(VARIANTS))
     p.add_argument("--base-steps", type=int, default=1100, help="Steps training the base agent")

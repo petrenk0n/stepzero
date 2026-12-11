@@ -441,6 +441,8 @@ const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
   train_dpo: ["scripts/train_dpo.py", "lab/post_train.py"],
   train_grpo: ["scripts/train_grpo.py", "lab/rlvr.py"],
   train_safety: ["scripts/train_safety.py", "lab/safety.py"],
+  train_tokenizer: ["scripts/train_tokenizer.py", "lab/tokenizer.py"],
+  eval_study: ["scripts/eval_study.py", "lab/evals.py"],
 };
 
 function loadSourcesForKind(kind: string): SourceFileEntry[] | null {
@@ -647,6 +649,46 @@ function buildJobSpec(body: Record<string, unknown>): {
       command: `PYTHONPATH=. python ${argv.join(" ")}`,
       label: `${grpo ? "GRPO" : "Safety"} ${runName}`,
       runName,
+    };
+  }
+
+  if (kind === "train_tokenizer" || kind === "eval_study") {
+    const tokenizer = kind === "train_tokenizer";
+    const argv = [tokenizer ? "scripts/train_tokenizer.py" : "scripts/eval_study.py"];
+    const runName = typeof body.name === "string" ? body.name.trim() : "";
+    if (runName && !RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    if (runName) argv.push("--name", runName);
+    // Optional integer flags: [body key, CLI flag, min, max].
+    const numeric: [string, string, number, number][] = tokenizer
+      ? [
+          ["vocab_size", "--vocab-size", 256, 4096],
+          ["steps", "--steps", 50, 3000],
+        ]
+      : [
+          ["steps", "--steps", 50, 3000],
+          ["seed", "--seed", 0, 9999],
+        ];
+    for (const [key, flag, min, max] of numeric) {
+      const raw = body[key];
+      if (raw === undefined || raw === null || raw === "") continue;
+      const v = Number(raw);
+      if (!Number.isInteger(v) || v < min || v > max) {
+        throw new Error(`${key} must be an integer between ${min} and ${max}`);
+      }
+      argv.push(flag, String(v));
+    }
+    if (!tokenizer && body.leak !== undefined && typeof body.leak !== "boolean") {
+      throw new Error("leak must be true or false");
+    }
+    if (!tokenizer && body.leak === true) argv.push("--leak");
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `${tokenizer ? "Tokenizer" : "Eval study"} ${runName || argv[0]}`,
+      runName: runName || (tokenizer ? "m1-tok" : "m5-eval"),
     };
   }
 

@@ -1,4 +1,4 @@
-"""Benchmark prefill vs decode and cached vs uncached generation for Lesson 04."""
+"""Benchmark prefill vs decode and cached vs uncached generation for Lesson 05."""
 
 from __future__ import annotations
 

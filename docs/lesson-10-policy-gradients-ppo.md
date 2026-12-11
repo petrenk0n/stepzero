@@ -1,14 +1,14 @@
-# Lesson 09: Policy gradients and PPO
+# Lesson 10: Policy gradients and PPO
 
 **Files:** `lab/rl.py` (`VectorCartPole`, `ActorCritic`, `compute_gae`, `ppo_update`), `scripts/train_ppo.py`
 
-Every lesson so far trained models with **supervised learning**: we had exact ground-truth target tokens `y` and told the model *"make `p(y)` higher."* In **Reinforcement Learning (RL)**, nobody hands you the right answer—you only get a scalar **reward** telling you whether an entire trajectory succeeded or failed.
+Every lesson so far trained models with **supervised learning**: we had ground-truth target tokens `y` and told the model to make `p(y)` higher. In **Reinforcement Learning (RL)** there is no right answer to copy. You get a scalar **reward** saying whether a whole trajectory succeeded or failed.
 
-Mastering **PPO (Proximal Policy Optimization)** on a 5-second physics environment (`VectorCartPole`) builds the mathematical foundation for modern LLM post-training (**RLHF** and **GRPO**, planned for Lesson 12).
+This lesson trains **PPO (Proximal Policy Optimization)** on a small physics environment (`VectorCartPole`) that runs in seconds. The same math underlies LLM post-training with **RLHF** and with **GRPO** (Lesson 13).
 
 ## 1. How RL maps directly onto LLMs
 
-RL looks unfamiliar only because of its vocabulary. Every piece has an exact 1-to-1 counterpart in LLM post-training:
+Most of what is unfamiliar in RL is vocabulary. Each piece has a counterpart in LLM post-training:
 
 | RL concept | CartPole (`lab/rl.py`) | LLM RL / GRPO (Milestone 4) |
 | --- | --- | --- |
@@ -27,11 +27,11 @@ flowchart LR
 
 ## 2. Advantages and GAE (`compute_gae`)
 
-Raw rewards are too noisy for clean updates. Suppose every episode gets `+50` reward—an action from a `+52` episode should be reinforced, while an action from a `+20` episode should be discouraged, even though `+20` is still positive.
+Raw rewards make a poor training signal. Suppose a typical episode gets `+50` reward. An action from a `+52` episode should be reinforced and an action from a `+20` episode should be discouraged, even though `+20` is still positive.
 
-That's why policy gradients weight updates by the **Advantage (`A_t`)**: *how much better was this action than what our critic `V(s_t)` expected?*
-- **`A_t > 0`:** better than expected → increase `log π(a_t | s_t)`.
-- **`A_t < 0`:** worse than expected → decrease `log π(a_t | s_t)`.
+Policy gradients therefore weight updates by the **Advantage (`A_t`)**: how much better this action was than what the critic `V(s_t)` expected.
+- **`A_t > 0`:** better than expected, so increase `log π(a_t | s_t)`.
+- **`A_t < 0`:** worse than expected, so decrease `log π(a_t | s_t)`.
 
 In `lab/rl.py`, `compute_gae()` (**Generalized Advantage Estimation**) blends 1-step bootstrapping ($\lambda = 0$, low variance, higher bias) with full Monte Carlo returns ($\lambda = 1$, zero bias, high variance):
 
@@ -48,11 +48,11 @@ for t in reversed(range(steps)):
     advantages[t] = last_gae
 ```
 
-Setting `gae_lambda = 0.95` propagates delayed consequences cleanly backward across dozens of steps while keeping gradient variance low.
+With `gae_lambda = 0.95`, delayed consequences propagate backward across dozens of steps while gradient variance stays low.
 
 ## 3. Why PPO clips the probability ratio
 
-Unlike supervised learning on a fixed dataset, RL **generates its own training data**. If one aggressive gradient step pushes your policy too far in a bad direction, the next rollout collects terrible data, which creates worse gradients—a death spiral called **policy collapse**.
+Supervised learning has a fixed dataset. RL generates its own training data. If one large gradient step pushes the policy too far in a bad direction, the next rollout collects bad data, which produces worse gradients. This loop is called **policy collapse**.
 
 **PPO** measures how much the new policy has moved from the rollout policy using the probability ratio:
 
@@ -77,12 +77,12 @@ pg_loss = torch.max(pg_loss1, pg_loss2).mean()
 loss = pg_loss + cfg.vf_coef * v_loss - cfg.ent_coef * ent_loss
 ```
 
-Look closely at what `torch.max` (minimizing the negated objective) does:
-- If **`A > 0`** (good action) and `r` rises past `1 + ε` (`1.20`), the objective **flattens out**—gradient becomes `0`, refusing to over-commit on a single batch.
-- If **`A < 0`** (bad action) and `r` drops below `1 - ε` (`0.80`), the objective also flattens out—refusing to zero out an action too violently.
-- **`- ent_coef * ent_loss` (Entropy Bonus):** gently rewards keeping token/action probabilities spread out so the policy keeps exploring instead of locking onto a mediocre habit early.
+What `torch.max` (minimizing the negated objective) does:
+- If **`A > 0`** (good action) and `r` rises past `1 + ε` (`1.20`), the objective goes flat. The gradient becomes `0`, so the policy cannot over-commit on a single batch.
+- If **`A < 0`** (bad action) and `r` drops below `1 - ε` (`0.80`), the objective also goes flat, so an action's probability cannot be driven to zero in one update.
+- **`- ent_coef * ent_loss` (Entropy Bonus):** rewards keeping token/action probabilities spread out, so the policy keeps exploring instead of settling early on a mediocre habit.
 
-You will see this same `ratio` + `clamp(1 - eps, 1 + eps)` formula again when we build **GRPO** for LLMs in the upcoming Lesson 12.
+The same `ratio` + `clamp(1 - eps, 1 + eps)` formula returns in **GRPO** for LLMs in Lesson 13.
 
 ```widget
 ppo-clip-lab
@@ -90,10 +90,10 @@ ppo-clip-lab
 
 ## 4. Run the PPO clipping & entropy ablations
 
-`scripts/train_ppo.py` runs `64` vectorized CartPole environments in parallel—finishing `80` PPO updates (`655k` environment steps) in **under 10 seconds** even on a laptop CPU.
+`scripts/train_ppo.py` runs `64` vectorized CartPole environments in parallel. `80` PPO updates (`655k` environment steps) finish in under 10 seconds, even on a laptop CPU.
 
-Run the healthy baseline, then break it two classic ways:
-1. **Standard PPO** (`clip_eps = 0.2`, `ent_coef = 0.01`): smoothly solves CartPole (`500 / 500` steps).
+Run the baseline, then break it two ways:
+1. **Standard PPO** (`clip_eps = 0.2`, `ent_coef = 0.01`): solves CartPole (`500 / 500` steps).
 2. **No PPO clipping** (`clip_eps = 10.0`, higher `lr = 0.002`): watch `kl` spike and reward destabilize without the trust region.
 3. **Zero entropy bonus** (`ent_coef = 0.0`): watch `entropy` drop faster and compare exploration/stability.
 
@@ -133,7 +133,7 @@ Select all three runs in the sidebar and inspect:
    <details>
    <summary>Show answer</summary>
 
-   **`0.0`.** Because `A > 0` and `r = 1.35 > 1 + 0.2 = 1.20`, `min(r·A, 1.20·A)` selects the constant clipped branch `1.20·A`, whose derivative with respect to `r` is zero. PPO refuses to push this action's probability any higher on the same stale rollout batch.
+   `0.0`. Because `A > 0` and `r = 1.35 > 1 + 0.2 = 1.20`, `min(r·A, 1.20·A)` selects the constant clipped branch `1.20·A`, whose derivative with respect to `r` is zero. PPO will not push this action's probability any higher on the same rollout batch.
 
    </details>
 
@@ -142,16 +142,16 @@ Select all three runs in the sidebar and inspect:
    <details>
    <summary>Show answer</summary>
 
-   Every single action—even terrible moves that made the pole fall at step 12—has a positive weight, so the optimizer tries to push up the probability of *all* sampled actions, creating huge gradient variance and noisy learning. Subtracting a baseline (`V(s_t)` in PPO, or the group mean reward in GRPO) centers updates so better-than-average actions get `+` weight and worse-than-average actions get `-` weight.
+   Every action has a positive weight, including the moves that made the pole fall at step 12. The optimizer tries to push up the probability of all sampled actions, which gives high gradient variance and noisy learning. Subtracting a baseline (`V(s_t)` in PPO, or the group mean reward in GRPO) centers the updates, so better-than-average actions get `+` weight and worse-than-average actions get `-` weight.
 
    </details>
 
-3. **Reading RL curves in the dashboard:** Halfway through an RL run (either CartPole or LLM RLVR), you see **Policy entropy** plunge near `0.0` while **KL divergence** spikes sharply upward and **reward** stops improving. What happened?
+3. **Reading RL curves in the dashboard:** Halfway through an RL run (either CartPole or LLM RLVR), you see **Policy entropy** fall to near `0.0` while **KL divergence** spikes and **reward** stops improving. What happened?
 
    <details>
    <summary>Show answer</summary>
 
-   **Policy / entropy collapse:** the policy drifted too far from the previous distribution (`KL` spike) and became overly deterministic (`entropy → 0`), locking onto a narrow suboptimal behavior and stopping exploration. Lowering the learning rate, tightening `clip_eps` / adding a KL penalty, or increasing `ent_coef` prevents this.
+   **Policy / entropy collapse:** the policy drifted too far from the previous distribution (`KL` spike) and became nearly deterministic (`entropy → 0`). It settled on a narrow suboptimal behavior and stopped exploring. Lowering the learning rate, tightening `clip_eps`, adding a KL penalty, or increasing `ent_coef` guards against this.
 
    </details>
 

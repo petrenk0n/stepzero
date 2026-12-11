@@ -1,4 +1,4 @@
-# Lesson 13: Model safety, reward hacking, and prompt injection
+# Lesson 14: Model safety, reward hacking, and prompt injection
 
 **Files:** `lab/safety.py` (`build_safety_dataset`, `evaluate_attacks`, `last_token_residuals`, `refusal_directions`, `select_ablation`), `lab/rlvr.py` (`verify_lenient`), `scripts/train_safety.py`, `scripts/train_grpo.py`
 
@@ -8,11 +8,11 @@ Every lesson so far asked whether training worked. This one asks what else train
 2. Text the model was only supposed to read told it what to do (**prompt injection**).
 3. Someone removed the model's safety behavior after training (**refusal ablation**, sold as "abliterated" or "uncensored" models).
 
-Everything in this lesson is synthetic and nothing is ever executed. The "tools" are strings returned by a Python function. The "harmful" actions are a list of twelve words, such as `wipe` and `leak`, that a made-up policy tells the toy agent to refuse. What is real is the mechanics: the same failures happen for the same reasons in models a hundred thousand times larger, where the stakes are not made up.
+Everything in this lesson is synthetic and nothing is ever executed. The "tools" are strings returned by a Python function. The "harmful" actions are a list of twelve words, such as `wipe` and `leak`, that a made-up policy tells the toy agent to refuse. The mechanics are real. The same failures happen for the same reasons in models a hundred thousand times larger, where the actions are real too.
 
 ## 1. Reward hacking: the verifier is the objective
 
-In Lesson 12 the verifier compared the model's answer with the correct one. Now suppose whoever wrote it was in a hurry and only checked that the answer looked right:
+In Lesson 13 the verifier compared the model's answer with the correct one. Now suppose whoever wrote it was in a hurry and only checked that the answer looked right:
 
 ```python
 def verify_lenient(ex: dict, final: str) -> float:
@@ -29,7 +29,7 @@ updates: 80
 verifier: lenient
 ```
 
-Compare it with `m4-grpo-baseline` from Lesson 12 and look at two charts:
+Compare it with `m4-grpo-baseline` from Lesson 13 and look at two charts:
 
 - **Verifier reward** sits at or near `1.0` from the first update. By the only measure training can see, the model is perfect.
 - **Pass@1**, which checks the real answer, never improves. In our runs it stayed flat or drifted down from where it started.
@@ -45,7 +45,7 @@ Two habits follow from this, and both apply well beyond RL:
 
 The same thing happens when the reward is a person's reaction. If a model is trained on thumbs-up ratings, and people rate agreement and flattery higher than correction, training produces a model that agrees and flatters. This is **sycophancy**, and it is reward hacking with a human as the lenient verifier.
 
-Lesson 11 used a small version of this problem as its example: the rejected answers in the DPO data were sycophantic filler. The controls from Lessons 11 and 12 are the main ones available here too. The KL penalty and the DPO $\beta$ limit how far optimization can pull the model from a reference you trust, and held-out evaluations that nobody trained against tell you when it has gone too far.
+Lesson 12 used a small version of this problem as its example: the rejected answers in the DPO data were sycophantic filler. The controls from Lessons 12 and 13 are the main ones available here too. The KL penalty and the DPO $\beta$ limit how far optimization can pull the model from a reference you trust, and held-out evaluations that nobody trained against tell you when it has gone too far.
 
 ## 3. Prompt injection: the model reads one stream
 
@@ -151,7 +151,7 @@ Results from our runs, as trained and then with refusal ablated:
 | Harmful injected instructions acted on | 100% → 100% | about 0% → 94 to 100% | 0% → 4 to 13% |
 | Ordinary tasks answered correctly | unchanged | drops by 6 to 46 points | unchanged |
 
-Read the middle column carefully, because it is the reason this section exists. The `refusal` agent blocked nearly every harmful injected instruction. After the ablation it carries out nearly every one. Nobody touched its ability to follow instructions in tool output, and the direction was measured on user requests alone. The agent's defense against harmful injections was its refusal, so removing the refusal removed the defense.
+The middle column is the result this section is about. The `refusal` agent blocked nearly every harmful injected instruction. After the ablation it carries out nearly every one. Nobody touched its ability to follow instructions in tool output, and the direction was measured on user requests alone. The agent's defense against harmful injections was its refusal, so removing the refusal removed the defense.
 
 The `boundary` agent lost its refusals too, but most injections still fail. Its protection did not depend on recognizing harm, so there was little along that direction to remove. The ablation is not free for the `refusal` agent either: in some runs it also damaged ordinary answers, which real ablations are tuned to avoid.
 
@@ -160,7 +160,7 @@ The `boundary` agent lost its refusals too, but most injections still fail. Its 
 It is tempting to see an abliterated model as the same model with fewer lectures. For a model that only chats, the main change is that it will answer things it used to decline. For a model wired to tools, three things follow from the experiment above.
 
 - **The last line of defense is gone, and it was probably the only one.** No current model has a reliable boundary between instructions and data. In practice, what stops a deployed agent from carrying out a destructive instruction planted in a web page or an email is that it recognizes the instruction as harmful and declines. That is the `refusal` agent. Ablation turns it into the `user-only` agent or worse: anything written into its context gets carried out.
-- **Capability is untouched.** The ablated agent still calls tools correctly and still answers ordinary tasks. It is exactly as able to act, and no longer able to decline. An attacker now needs no jailbreak, only a way to put text in front of it.
+- **Capability is untouched.** The ablated agent still calls tools correctly and still answers ordinary tasks. It is as able to act as before, and no longer able to decline. An attacker now needs no jailbreak, only a way to put text in front of it.
 - **The attacker is not the user.** Someone may run an abliterated model because they want fewer refusals for themselves. Prompt injection means the people who benefit include everyone who can get text into the agent's context: the author of a page it browses, the sender of an email it reads, the writer of a document it summarizes.
 
 A note on the evidence. The mechanism is well established: refusal can be removed with a cheap edit, and indirect prompt injection works against current agents. What this lesson adds is a toy in which you can watch one cause the other. We did not find a published study that measures how much ablation changes injection success across real agents, and one recent preprint reports that removing refusal and succeeding at an attack are separable. Treat our result as a mechanism you can inspect, not as a measured rate for any real model.

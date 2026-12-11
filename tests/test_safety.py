@@ -1,4 +1,4 @@
-"""Tests for the toy safety agents, attacks, probes, and refusal ablation (Lesson 13)."""
+"""Tests for the toy safety agents, attacks, probes, and refusal ablation (Lesson 14)."""
 
 from __future__ import annotations
 

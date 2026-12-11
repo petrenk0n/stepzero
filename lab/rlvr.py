@@ -58,7 +58,7 @@ def verify_lenient(ex: dict, final: str) -> float:
     """A flawed verifier that checks the answer's shape and never its value.
 
     "Answer: 714" becomes the pattern "Answer: <number>", so "Answer: 3" also scores 1.0.
-    Lesson 13 trains against this to show reward hacking.
+    Lesson 14 trains against this to show reward hacking.
     """
     pattern = re.sub(r"(?:\\-)?\d+", r"-?\\d+", re.escape(ex["expected"]))
     return 1.0 if re.fullmatch(pattern, final) else 0.0
@@ -212,7 +212,7 @@ def grpo_loss(
 ) -> GRPOStats:
     """Clipped policy-gradient loss with a KL penalty toward the frozen reference policy.
 
-    Same clipped ratio as PPO (Lesson 09), but the advantage comes from the group of attempts
+    Same clipped ratio as PPO (Lesson 10), but the advantage comes from the group of attempts
     instead of a value network, and it is the same for every token of an episode.
     """
     logits, _ = model(xs)

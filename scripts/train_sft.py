@@ -1,4 +1,4 @@
-"""Milestone 4 (Lesson 10): Supervised Fine-Tuning (SFT) with -100 loss masking."""
+"""Milestone 4 (Lesson 11): Supervised Fine-Tuning (SFT) with -100 loss masking."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def evaluate_sft(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="StepZero Lesson 10: SFT with -100 loss masking")
+    p = argparse.ArgumentParser(description="StepZero Lesson 11: SFT with -100 loss masking")
     p.add_argument("--name", type=str, default="m4-sft-masked")
     p.add_argument("--steps", type=int, default=280)
     p.add_argument("--batch-size", type=int, default=32)

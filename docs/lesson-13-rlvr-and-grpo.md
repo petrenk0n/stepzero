@@ -1,10 +1,10 @@
-# Lesson 12: RLVR and GRPO
+# Lesson 13: RLVR and GRPO
 
 **Files:** `lab/rlvr.py` (`collect_rollouts`, `group_advantages`, `grpo_loss`, verifiers), `scripts/train_grpo.py`
 
-SFT (Lesson 10) teaches a model to copy demonstrations. DPO (Lesson 11) teaches it to prefer one answer over another. Neither one ever checks whether an answer is right. **Reinforcement learning with verifiable rewards (RLVR)** does: the model attempts a task, a program checks the result, and that check is the training signal. **GRPO (Group Relative Policy Optimization)** is the algorithm most open RLVR work uses. It was introduced in DeepSeekMath and used to train DeepSeek-R1.
+SFT (Lesson 11) teaches a model to copy demonstrations. DPO (Lesson 12) teaches it to prefer one answer over another. Neither one ever checks whether an answer is right. **Reinforcement learning with verifiable rewards (RLVR)** does: the model attempts a task, a program checks the result, and that check is the training signal. **GRPO (Group Relative Policy Optimization)** is the algorithm most open RLVR work uses. It was introduced in DeepSeekMath and used to train DeepSeek-R1.
 
-This lesson trains the same `1.2M` chat model from Lessons 10 and 11 with GRPO on multi-turn tool use.
+This lesson trains the same `1.2M` chat model from Lessons 11 and 12 with GRPO on multi-turn tool use.
 
 ## 1. Why imitation runs out
 
@@ -27,7 +27,7 @@ def verify_strict(ex: dict, final: str) -> float:
     return 1.0 if final == ex["expected"] else 0.0
 ```
 
-In real RLVR the verifier is a unit-test suite, a math checker, or a compiler. The property that matters is that it is cheap, automatic, and hard to fool. Lesson 13 shows what happens when it is easy to fool.
+In real RLVR the verifier is a unit-test suite, a math checker, or a compiler. The property that matters is that it is cheap, automatic, and hard to fool. Lesson 14 shows what happens when it is easy to fool.
 
 ## 2. One episode: a multi-turn tool rollout
 
@@ -41,13 +41,13 @@ flowchart LR
     A2 --> V["Verifier<br/>reward 1 or 0"]
 ```
 
-The model's tokens are sampled at temperature `1.0`, so repeated attempts at the same task differ. Everything the model did not write (system prompt, user message, tool output) is masked with `-100`, as in Lesson 10. The policy only gets credit or blame for its own tokens.
+The model's tokens are sampled at temperature `1.0`, so repeated attempts at the same task differ. Everything the model did not write (system prompt, user message, tool output) is masked with `-100`, as in Lesson 11. The policy only gets credit or blame for its own tokens.
 
-Note that the reward arrives once, at the end. A wrong tool call produces a tool error, which leads to a wrong answer and a reward of `0`. Nothing tells the model which of its two turns was at fault.
+The reward arrives once, at the end. A wrong tool call produces a tool error, which leads to a wrong answer and a reward of `0`. Nothing tells the model which of its two turns was at fault.
 
 ## 3. Advantages without a value network
 
-PPO in Lesson 09 used a critic `V(s)` to decide whether an outcome was better or worse than expected. Training a critic for a language model is expensive and unreliable. GRPO replaces it with a simpler idea: sample a **group** of `G` attempts at the same task and compare them with each other.
+PPO in Lesson 10 used a critic `V(s)` to decide whether an outcome was better or worse than expected. Training a critic for a language model is expensive and unreliable. GRPO replaces it with a simpler idea: sample a **group** of `G` attempts at the same task and compare them with each other.
 
 For task $q$ with rewards $r_1, \dots, r_G$:
 
@@ -74,7 +74,7 @@ grpo-group-lab
 
 ## 4. The GRPO loss
 
-The policy update is the clipped objective from Lesson 09, with the group advantage in place of GAE, plus a penalty for drifting from a frozen reference policy $\pi_{\text{ref}}$ (the model as it was when RL started):
+The policy update is the clipped objective from Lesson 10, with the group advantage in place of GAE, plus a penalty for drifting from a frozen reference policy $\pi_{\text{ref}}$ (the model as it was when RL started):
 
 $$
 \mathcal{L}_{\text{GRPO}} = -\,\mathbb{E}\!\left[\min\!\Big(\rho_t \hat{A},\; \operatorname{clip}(\rho_t,\, 1 - \varepsilon,\, 1 + \varepsilon)\,\hat{A}\Big)\right] + \beta\, D_{\text{KL}}\!\left(\pi_\theta \,\|\, \pi_{\text{ref}}\right), \qquad \rho_t = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}

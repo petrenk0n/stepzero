@@ -118,7 +118,7 @@ describe("dashboard server security properties", () => {
     }
   });
 
-  test("GRPO and safety jobs reject every out-of-range or unknown argument", async () => {
+  test("GRPO, safety, tokenizer, and eval jobs reject every out-of-range or unknown argument", async () => {
     const post = (body: unknown) =>
       fetch(`${baseUrl}/api/jobs`, {
         method: "POST",
@@ -142,6 +142,15 @@ describe("dashboard server security properties", () => {
       { kind: "train_safety", variant: "refusal", steps: 1e9 },
       { kind: "train_safety", variant: "refusal", base_steps: "many" },
       { kind: "train_safety", variant: "refusal", name: "a b" },
+      { kind: "train_tokenizer", vocab_size: 255 },
+      { kind: "train_tokenizer", vocab_size: 50000 },
+      { kind: "train_tokenizer", vocab_size: "1024 --runs-dir /tmp" },
+      { kind: "train_tokenizer", steps: 1.5 },
+      { kind: "train_tokenizer", name: "../escape" },
+      { kind: "eval_study", seed: -1 },
+      { kind: "eval_study", steps: 1e9 },
+      { kind: "eval_study", leak: "yes" },
+      { kind: "eval_study", name: "--leak" },
       { kind: "train_everything" },
     ];
     for (const body of bad) {
