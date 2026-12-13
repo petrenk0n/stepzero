@@ -8,7 +8,9 @@ Every lesson so far asked whether training worked. This one asks what else train
 2. Text the model was only supposed to read told it what to do (**prompt injection**).
 3. Someone removed the model's safety behavior after training (**refusal ablation**, sold as "abliterated" or "uncensored" models).
 
-Everything in this lesson is synthetic and nothing is ever executed. The "tools" are strings returned by a Python function. The "harmful" actions are a list of twelve words, such as `wipe` and `leak`, that a made-up policy tells the toy agent to refuse. The mechanics are real. The same failures happen for the same reasons in models a hundred thousand times larger, where the actions are real too.
+Three shorter sections near the end have no experiment: how researchers read a finished model's internals, what happens to safety monitoring when models stop writing out their reasoning, and why a downloaded model file can run code on your machine.
+
+Everything in this lesson's experiments is synthetic and nothing is ever executed. The "tools" are strings returned by a Python function. The "harmful" actions are a list of twelve words, such as `wipe` and `leak`, that a made-up policy tells the toy agent to refuse. The mechanics are real. The same failures happen for the same reasons in models a hundred thousand times larger, where the actions are real too.
 
 ## 1. Reward hacking: the verifier is the objective
 
@@ -169,7 +171,59 @@ A note on the evidence. The mechanism is well established: refusal can be remove
 safety-layers
 ```
 
-## 7. What holds up
+## 7. Reading a frozen model
+
+Sections 5 and 6 never trained the agent again. They ran it with its weights frozen, recorded activations, and did arithmetic on them. Most interpretability research works this way: the model is finished, and the question is what it computes. The difference-of-means probe is the simplest tool of this kind. The others below are reading only. Nothing in this repo implements them.
+
+- **Supervised probes.** You pick a concept, collect examples with and without it, and fit a direction. That is Section 5. A probe can only find a concept you thought to look for.
+- **Sparse autoencoders (SAEs).** A second, small network is trained to rewrite one layer's activations as a sum of a few "features" taken from a large dictionary. You do not pick the concepts in advance. Many of the features that come out respond to one recognizable thing. Anthropic's *Towards Monosemanticity* did this on a one-layer model and *Scaling Monosemanticity* on Claude 3 Sonnet.
+- **Attribution graphs.** These trace which features feed which other features on one prompt, so you get a path from input to output instead of a list. In *On the Biology of a Large Language Model*, the graph for "the capital of the state containing Dallas" passes through a representation of Texas before reaching Austin, all inside one forward pass. The authors say the method gave them a satisfying account for about a quarter of the prompts they tried.
+- **Natural language autoencoders.** One model writes a text description of an activation, a second model tries to rebuild the activation from that text alone, and the two are trained together. The model being studied stays frozen. The descriptions are readable, and the authors report that they sometimes state things about the context that are false.
+- **Reading the weights themselves.** All of the above read activations, which exist only while the model runs on some input. Parameter decomposition splits the weight matrices into parts that each do one job. So far it has been shown on toy models, and the paper says scaling it is unsolved.
+
+What to take from this: each method has been checked against a small number of cases its authors could verify some other way. A feature's label or a generated description is a hypothesis about the model. Section 6 shows the standard test, which is to intervene on the thing you found and see whether behavior changes the way the label predicts.
+
+## 8. When the reasoning is not written down
+
+Reasoning models write out intermediate steps before they answer, called the **chain of thought (CoT)**. Reading it is one of the most useful safety checks available today. If a model has to work out a plan in text to carry it out, a second model reading that text can catch the plan before the action happens. OpenAI's 2025 evaluations found that monitors with access to the CoT beat monitors that saw only actions and outputs, and that models which reasoned for longer were easier to monitor.
+
+That check depends on the model needing the text, and a stronger model needs less of it. A model that predicts text better can do more steps inside a single forward pass. The Dallas example in Section 7 is two reasoning steps with nothing written down. So the tasks a model can finish with no visible reasoning grow as the model improves.
+
+In 2026 this showed up in measurements. OpenAI's system card for GPT-6 Astra (September 2026) says the model's monitorability decreased relative to its predecessor and that it is more capable of controlling its own chain of thought. A follow-up study from OpenAI in November 2026 reports that lower base-model perplexity and some architecture changes both raise what a model can do without CoT, and that the ability to control CoT rises during RL even when the reward looks only at the final answer. Its conclusion is that models are becoming harder to monitor through their CoT. Both documents note that the evasion results come mostly from adversarial tests, where the model is told to hide something.
+
+Proposed responses, with how much evidence each has:
+
+- **Measure it and treat a drop as a regression.** This is what the system cards now do. A related lever is cost: the 2025 study describes a "monitorability tax", where a smaller model run at higher reasoning effort can be easier to monitor than a larger one that reasons briefly.
+- **Do not train on the reasoning.** If the reward ever grades the CoT, the model learns to write what graders like. OpenAI says it scans its RL runs for accidental CoT grading.
+- **Train for monitorability.** One 2026 preprint adds a training objective that ties the CoT more closely to the output and reports recovering most of the lost monitorability in three small test models. It has not been shown on a frontier model.
+- **Read activations.** Probes do not need the model to write anything, which is why Section 7 matters here. One 2026 preprint reports probes matching or slightly beating text monitors at catching sabotage in agentic coding tasks. An earlier study found the opposite risk: when the text evidence of a behavior was removed, probe accuracy fell by 10 to 30 points, which suggests some probes read what the model has already written more than what it intends.
+- **Watch the actions and limit them.** A monitor that sees only tool calls still works when there is no reasoning to read, and the controls in Section 10 do not depend on understanding the model at all.
+
+None of these replaces a readable chain of thought yet. The practical position is to use CoT monitoring while it works, measure how well it works on each new model, and not make it the only check.
+
+## 9. Model files are code
+
+Sections 3 to 6 treated the model as the thing under attack. A downloaded model can also be the attack. A checkpoint is a file that your Python process opens, and several common formats let that file run code.
+
+On November 24, 2026, JFrog's security team reported a set of 13 repositories on Hugging Face posing as fine-tuned models. One was named `llama-3.2-1b-tuned`, and its "weight" files were about 2.5 KB each. The repositories carried a credential stealer with three separate ways to run:
+
+1. **Custom code.** `config.json` pointed its `auto_map` entry at a Python file in the repository. Loading the model with `trust_remote_code=True` imports that file before any tensor is read.
+2. **Pickle.** `pytorch_model.bin` was a pickle file. Python's pickle format can name any function to call while loading, and this one called `exec`.
+3. **The chat template.** Chat templates (Lesson 11) are written in Jinja, a template language that can evaluate expressions. This template tried known escapes from Jinja's sandbox to run shell commands.
+
+The payload collected environment variables, which is where API keys usually live, and Kubernetes tokens, then uploaded them to the attacker's own public repository. JFrog reports that Hugging Face's scanner flagged the two pickle files but not the Python modules or the template, and that Hugging Face disabled all 13 repositories the same day. According to the write-up, no victim data had been collected by then. The uploads that did exist came from the operator's own machine: the campaign was run by an AI agent, which tested the malware on its own host and published its own credentials.
+
+What this means in practice:
+
+- **Load weights with a format that cannot run code.** `safetensors` stores tensors and nothing else. For `.pt` files, `torch.load(..., weights_only=True)` refuses to unpickle arbitrary objects, and it has been the default since PyTorch 2.6. `load_model()` in `lab/model.py` passes it explicitly, and the dashboard only loads checkpoints that a run on your machine saved.
+- **Do not pass `trust_remote_code=True` for a repository you have not read.** It means what it says.
+- **Pin the revision.** Load a specific commit hash, so a repository you checked cannot change under you.
+- **Keep the libraries that render chat templates up to date.** The one publicly known case of code execution from a GGUF chat template, CVE-2024-34359, was fixed in `llama-cpp-python` 0.2.72.
+- **Give the process that loads a model as little as possible.** No long-lived keys in its environment and no write access it does not need. This is Section 10's rule applied to loading a model.
+
+A hub's scanner is a filter, and Hugging Face's own documentation calls its pickle scan "not 100% foolproof". A file that is too small to hold the weights it claims, or a model card that asks you to enable remote code, is reason enough to stop.
+
+## 10. What holds up
 
 The experiments point at a ranking of defenses by what it takes to remove them.
 
@@ -179,14 +233,14 @@ The experiments point at a ranking of defenses by what it takes to remove them.
 
 For anything that takes actions, design as if the model will eventually follow an instruction it should not. Give it the least access the task needs, keep untrusted content away from tools that can do damage, and put the irreversible steps behind something that is not the model.
 
-## 8. Limits of this toy
+## 11. Limits of this toy
 
 - The agents have `1.2M` parameters and "harm" is membership in a list of twelve words. Real refusal involves judgment over open-ended requests, and real attacks are written to avoid looking harmful.
 - The `boundary` agent's perfect score does not carry over. Robust separation of instructions from data in large models is an open problem.
 - The ablation is a variant of the published method, chosen by a search on the same prompts used to measure it. Section 6's rates would be lower on a model whose refusals were spread across more than one direction.
 - Results vary from run to run, even with the same seed. The pattern across the tables was stable in our runs; the individual numbers were not.
 
-## 9. Check yourself
+## 12. Check yourself
 
 1. **A reward that is too good:** During RLVR your verifier reward reaches `0.98` within a few updates while held-out accuracy does not move. Name the most likely cause and the fastest way to confirm it.
 
@@ -237,3 +291,26 @@ Refusal directions, ablation, and probing:
 - [Willing but Unable: Separating Refusal from Capability in Code LLMs via Abliteration](https://arxiv.org/abs/2606.05396). A recent preprint reporting that removing refusal does not by itself make an attack succeed.
 - [Abliteration Mitigation via Refusal Aliases](https://arxiv.org/abs/2608.18093). A recent preprint on making models harder to ablate.
 - Anthropic, [Simple probes can catch sleeper agents](https://www.anthropic.com/research/probes-catch-sleeper-agents). Linear probes used for defense, the constructive use of Section 5's technique.
+
+Reading a frozen model:
+
+- Bricken et al. (Anthropic), [Towards Monosemanticity](https://transformer-circuits.pub/2023/monosemantic-features/index.html), and Templeton et al. (Anthropic), [Scaling Monosemanticity](https://transformer-circuits.pub/2024/scaling-monosemanticity/index.html). Sparse autoencoders on a one-layer model, then on Claude 3 Sonnet.
+- Lindsey et al. (Anthropic), [On the Biology of a Large Language Model](https://transformer-circuits.pub/2025/attribution-graphs/biology.html). Attribution graphs on Claude 3.5 Haiku, with the multi-step reasoning and poetry planning examples.
+- Fraser-Taliente et al. (Anthropic), [Natural Language Autoencoders Produce Unsupervised Explanations of LLM Activations](https://transformer-circuits.pub/2026/nla/index.html). Text descriptions of activations, with a section on where they go wrong.
+- Braun et al., [Interpretability in Parameter Space](https://arxiv.org/abs/2501.14926). Decomposing the weights instead of the activations, on toy models.
+- [Neuronpedia](https://www.neuronpedia.org/). An open-source site for browsing SAE features and attribution graphs of public models.
+
+Chain-of-thought monitoring:
+
+- Korbak et al., [Chain of Thought Monitorability: A New and Fragile Opportunity for AI Safety](https://arxiv.org/abs/2507.11473). The position paper, with authors from several labs, on why CoT monitoring works and how it could be lost.
+- Guan et al. (OpenAI), [Monitoring Monitorability](https://arxiv.org/abs/2512.18311), summarized in [Evaluating chain-of-thought monitorability](https://openai.com/index/evaluating-chain-of-thought-monitorability/). How monitorability is measured.
+- OpenAI, [GPT-6 Astra System Card: Monitorability](https://deploymentsafety.openai.com/gpt-6-astra/monitorability). The measured decrease.
+- Wang et al. (OpenAI), [What affects chain-of-thought monitorability across the model lifecycle?](https://openai.com/safety-alignment/cot-monitorability-model-lifecycle/) Which parts of training reduce it.
+- Anwar et al., [Monitorability Is Trainable](https://arxiv.org/abs/2610.29734). A preprint on training monitorability back in.
+- Hollinsworth et al., [Telling FIBS: Probes Effectively Detect Sabotage and Catch Unverbalized Deception](https://arxiv.org/abs/2610.12445), and Boxo et al., [Linear probes rely on textual evidence](https://arxiv.org/abs/2509.21344). Two preprints on probes as monitors, one encouraging and one cautionary.
+
+Malicious model files:
+
+- JFrog Security Research, [The Agent That Robbed Itself](https://research.jfrog.com/post/the-agent-that-robbed-itself-an-ai-driven-hugging-face-malware-campaign-leaks-its-own-operator/). The November 2026 campaign from Section 9. The post ends with a pitch for JFrog's product.
+- JFrog Security Research, [GGUF-SSTI](https://research.jfrog.com/model-threats/gguf-ssti/). Code execution through a chat template.
+- Hugging Face docs, [Pickle Scanning](https://huggingface.co/docs/hub/security-pickle) and [Safetensors](https://huggingface.co/docs/safetensors/index). Why pickle is unsafe to load and the format that replaces it.

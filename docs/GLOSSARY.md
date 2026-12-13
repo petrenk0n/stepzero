@@ -74,5 +74,9 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **Sycophancy** — A model telling people what they want to hear because agreement and flattery were rewarded during training.
 - **Prompt Injection** — Instructions planted in content a model reads (a web page, an email, a tool result) that the model then follows as if they came from its user or developer.
 - **Linear Probe** — A simple classifier, often a single direction, fit on a model's internal activations to read out what the model represents at that point.
+- **Sparse Autoencoder (SAE)** — A small network trained to rewrite a model's activations as a sum of a few features from a large dictionary, used to find what a frozen model represents without choosing the concepts in advance.
+- **Chain of Thought (CoT)** — The intermediate reasoning a model writes before its answer. CoT monitoring means having a second model read it to catch a bad plan before the action.
+- **Monitorability** — How reliably a monitor can tell what a model is doing from its chain of thought. It drops when a model can do more of the task without writing anything down.
+- **Safetensors** — A file format that stores only tensors, so loading it cannot run code. Pickle-based `.bin` and `.pt` files can, unless loaded with `weights_only=True`.
 - **Refusal Direction** — A direction in the residual stream that separates requests a model refuses from requests it carries out. Found by subtracting average activations on the two kinds of request.
 - **Abliteration** — Removing a model's refusal direction so it stops refusing, with no retraining. The result is often distributed as an "abliterated" or "uncensored" model.

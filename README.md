@@ -2,8 +2,9 @@
 
 StepZero is a small PyTorch codebase, a set of lessons that walk through it, and a local
 dashboard where you start training runs, watch them live, and then try the model you
-trained. The code covers pretraining a modern decoder-only Transformer (including
-mixture-of-experts and latent attention), PPO, supervised fine-tuning, LoRA, and DPO. You
+trained. The code covers tokenization, pretraining a modern decoder-only Transformer
+(including mixture-of-experts and latent attention), PPO, supervised fine-tuning, LoRA,
+DPO, RL with a verifiable reward (GRPO), a toy model-safety lab, and evaluation. You
 can work through it on your own or with a coding agent: [`AGENTS.md`](./AGENTS.md) tells
 the agent how to set up your machine and how to teach.
 
@@ -42,10 +43,11 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
 | `scripts/generate.py` | Generates text from a model saved by `train_m1.py` |
-| `tests/` | Model, RL, and post-training tests, plus property tests for the bugs fixed so far |
+| `scripts/seed_demo.py` | Writes a few example runs with made-up data, to explore the dashboard before training |
+| `tests/` | Tests for the model, tokenizer, RL, post-training, RLVR, safety, and evaluation code, plus property tests for the bugs fixed so far |
 | `dashboard/tests/` | Server security, CSS, and lesson-rendering tests |
 | `dashboard/` | Bun + React app: metrics, samples, logs, config diffs, and the lessons |
-| `docs/` | Lessons and the glossary |
+| `docs/` | Lessons, the glossary, and the Beyond StepZero reference page |
 
 ## Getting started
 
@@ -186,7 +188,9 @@ Available now:
   advantages, and the KL penalty, starting from a model fine-tuned on sloppy demonstrations.
 - **14 · Model safety, reward hacking, and prompt injection.** A verifier that gets gamed,
   four toy agents attacked through their tool output, activation probes, and why a
-  refusal-ablated ("abliterated") model is a dangerous agent.
+  refusal-ablated ("abliterated") model is a dangerous agent. Ends with three reading
+  sections: interpreting a frozen model, chain-of-thought monitoring as models write less
+  of their reasoning, and model files that run code when loaded.
 - **15 · Evaluation.** One model scored six ways, error bars, seed noise, a leaked test
   set, and what to ask of any reported number.
 
@@ -195,8 +199,8 @@ interleaved local and global attention, and looped Transformers).
 
 Topics past that point live on a reference page, **Beyond StepZero**
 ([`docs/beyond-stepzero.md`](./docs/beyond-stepzero.md), also in the Labs dropdown). It
-covers speculative decoding and multi-token prediction (including GLAD-MTP), bits-per-byte
-evaluation, MoE balancing without an auxiliary loss, low-bit weights (NVFP4, MXFP8),
+covers speculative decoding and multi-token prediction (including GLAD-MTP), comparing
+models across tokenizers in bits per byte, MoE balancing without an auxiliary loss, low-bit weights (NVFP4, MXFP8),
 multi-GPU training with DDP and FSDP, and norm-constrained optimizers (MuonH). Each topic has an interactive visual and a short reading list, with nothing to train.
 
 ## Running on a remote GPU
