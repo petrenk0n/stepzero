@@ -36,6 +36,7 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 06) a
 ## Milestone 4: Post-training, alignment, and model safety
 
 - [ ] **Lesson 11 (`SFT masked vs unmasked`):** `scripts/train_sft.py` with default `-100` masking vs `--no-mask-prompt` — compare assistant-only `val_loss`, exact-match `pass_at_1`, and masked Rollouts
+- [ ] **Lesson 11 (`Fine-tune your pretrained model`):** `scripts/train_instruct.py` vs `--init-from scratch` — compare `follows_request` on topics neither model was asked for in training
 - [ ] **Lesson 12 (`LoRA vs Full-FT DPO`):** `scripts/train_dpo.py --lora-rank 8` vs `--lora-rank 0` — compare `reward_margin`, `pass_at_1`, and trainable parameter count
 - [ ] **Lesson 12 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `log_ratio_drift` climb when the reference tether weakens
 - [ ] **Lesson 13 (`GRPO vs its ablations`):** `scripts/train_grpo.py`, then `--no-baseline`, `--group-size 2`, and `--beta 0` — compare `pass_at_1`, `mixed_groups`, and `kl`
@@ -47,9 +48,11 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 06) a
 - [ ] **Lesson 15 (`One model, six scores`):** `scripts/eval_study.py --seed 42` and `--seed 7` — read the table at the end of Logs and compare the 1,000-question and 20-question curves
 - [ ] **Lesson 15 (`Leaked test set`):** `scripts/eval_study.py --leak` — compare `public_acc` with `fresh_acc`
 
-## Planned roadmap (upcoming lessons)
+## Milestone 6: Data and newer architectures
 
-### Milestone 6: Frontier upgrades
-- [ ] **Lesson 16 · Modern residual, attention, and loop hybrids:** multi-stream residuals (`mHC`, as detailed in [Reflection AI's Beam 2 write-up](https://reflection.ai/blog/pretraining-beam2)), interleaved local (sliding-window) + global attention, and **Looped Transformers** (weight-tied recurrent depth, as used in [Thinking Machines' Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/))
+- [ ] **Lesson 16 (`Clean, dirty, cleaned`):** `scripts/data_study.py --variant clean`, `dirty`, and `cleaned` — compare training loss with validation loss on clean stories, and read what the filters removed in Logs
+- [ ] **Lesson 17 (`Local attention`):** `scripts/train_m1.py --preset tiny --dataset tinystories --steps 700 --local-window 64 --global-every 3` — compare `val_loss` with the same run without the flags
+- [ ] **Lesson 17 (`Loops`):** add `--n-loops 3` — same parameters, 14 layer applications; watch `loop_gate` rise from 0
+- [ ] **Lesson 17 (`Residual streams`):** add `--n-streams 4` — watch `stream_mixing` and the throughput cost
 
 Speculative decoding, multi-token prediction (GLAD-MTP), loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons.

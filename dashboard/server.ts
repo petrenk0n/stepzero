@@ -82,7 +82,22 @@ function loadRunDetail(id: string): RunDetail | null {
     ? readFileSync(logPath, "utf-8").split("\n").filter(Boolean).slice(-500)
     : [];
   const hasModel = existsSync(path.join(dir, "model.pt"));
-  return { meta, config, metrics, samples, logs, hasModel };
+  // Written next to model.pt by the post-training scripts: the model replies to a message
+  // instead of continuing a text.
+  const chatMeta = safeReadJson<{ examples?: unknown; tools?: unknown } | null>(
+    path.join(dir, "chat.json"),
+    null,
+  );
+  const chat =
+    hasModel && chatMeta
+      ? {
+          tools: chatMeta.tools === true,
+          examples: Array.isArray(chatMeta.examples)
+            ? chatMeta.examples.filter((e): e is string => typeof e === "string").slice(0, 4)
+            : [],
+        }
+      : undefined;
+  return { meta, config, metrics, samples, logs, hasModel, chat };
 }
 
 function loadRunSummaries(): RunSummary[] {
@@ -443,6 +458,8 @@ const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
   train_safety: ["scripts/train_safety.py", "lab/safety.py"],
   train_tokenizer: ["scripts/train_tokenizer.py", "lab/tokenizer.py"],
   eval_study: ["scripts/eval_study.py", "lab/evals.py"],
+  data_study: ["scripts/data_study.py", "lab/data.py"],
+  train_instruct: ["scripts/train_instruct.py", "lab/model.py"],
 };
 
 function loadSourcesForKind(kind: string): SourceFileEntry[] | null {
@@ -652,6 +669,44 @@ function buildJobSpec(body: Record<string, unknown>): {
     };
   }
 
+  if (kind === "data_study" || kind === "train_instruct") {
+    const data = kind === "data_study";
+    const argv = [data ? "scripts/data_study.py" : "scripts/train_instruct.py"];
+    const runName = typeof body.name === "string" ? body.name.trim() : "";
+    if (runName && !RUN_NAME_RE.test(runName)) {
+      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    }
+    if (runName) argv.push("--name", runName);
+    if (body.steps !== undefined && body.steps !== null && body.steps !== "") {
+      const steps = Number(body.steps);
+      if (!Number.isInteger(steps) || steps < 50 || steps > 3000) {
+        throw new Error("steps must be an integer between 50 and 3000");
+      }
+      argv.push("--steps", String(steps));
+    }
+    if (data) {
+      const corpus = body.corpus === undefined ? "clean" : body.corpus;
+      if (corpus !== "clean" && corpus !== "dirty" && corpus !== "cleaned") {
+        throw new Error("corpus must be clean, dirty, or cleaned");
+      }
+      argv.push("--variant", corpus);
+    } else {
+      // "latest" picks the newest saved TinyStories run; "scratch" starts from random weights.
+      const init = body.init === undefined ? "latest" : body.init;
+      if (typeof init !== "string" || !RUN_NAME_RE.test(init)) {
+        throw new Error("init must be latest, scratch, or a run id");
+      }
+      argv.push("--init-from", init);
+    }
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `${data ? "Data study" : "Instruction tuning"} ${runName || argv[0]}`,
+      runName: runName || (data ? "m6-data" : "m4-instruct"),
+    };
+  }
+
   if (kind === "train_tokenizer" || kind === "eval_study") {
     const tokenizer = kind === "train_tokenizer";
     const argv = [tokenizer ? "scripts/train_tokenizer.py" : "scripts/eval_study.py"];
@@ -782,6 +837,39 @@ function buildJobSpec(body: Record<string, unknown>): {
       throw new Error(`n_kv_heads must evenly divide ${heads} for preset ${preset}`);
     }
     argv.push("--n-kv-heads", String(kv));
+  }
+
+  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+  if (given(body.local_window)) {
+    const window = Number(body.local_window);
+    if (!Number.isInteger(window) || window < 0 || window > 1024) {
+      throw new Error("local_window must be an integer between 0 and 1024");
+    }
+    if (window > 0) {
+      if (body.attn_type === "mla") throw new Error("local_window needs attn_type gqa");
+      argv.push("--local-window", String(window));
+      if (given(body.global_every)) {
+        const every = Number(body.global_every);
+        if (!Number.isInteger(every) || every < 1 || every > 64) {
+          throw new Error("global_every must be an integer between 1 and 64");
+        }
+        argv.push("--global-every", String(every));
+      }
+    }
+  }
+  if (given(body.n_loops)) {
+    const loops = Number(body.n_loops);
+    if (!Number.isInteger(loops) || loops < 1 || loops > 4) {
+      throw new Error("n_loops must be an integer between 1 and 4");
+    }
+    if (loops > 1) argv.push("--n-loops", String(loops));
+  }
+  if (given(body.n_streams)) {
+    const streams = Number(body.n_streams);
+    if (!Number.isInteger(streams) || streams < 1 || streams > 4) {
+      throw new Error("n_streams must be an integer between 1 and 4");
+    }
+    if (streams > 1) argv.push("--n-streams", String(streams));
   }
 
   return {

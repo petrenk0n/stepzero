@@ -343,3 +343,51 @@ def test_property_attention_is_shift_invariant_with_trained_qk_norm_gains(attn_t
         ]
     for other in outs[1:]:
         torch.testing.assert_close(outs[0], other, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_property_cached_decoding_matches_full_forward_for_any_architecture_mix(seed: int) -> None:
+    """Local windows, loops, and streams in any combination must not change what the cache computes."""
+    rng = random.Random(seed)
+    cfg = ModelConfig(
+        vocab_size=97,
+        seq_len=48,
+        n_layers=rng.choice([2, 4, 5, 8]),
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=rng.choice([1, 2, 4]),
+        d_ff=64,
+        local_window=rng.choice([0, 3, 7]),
+        global_every=rng.choice([1, 2, 3]),
+        n_loops=rng.choice([1, 2, 3]),
+        n_streams=rng.choice([1, 2, 4]),
+    )
+    torch.manual_seed(seed)
+    model = Transformer(cfg).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "mix_" in name or name == "loop_gate":
+                p.add_(torch.randn_like(p))
+        tokens = torch.randint(0, cfg.vocab_size, (2, 20))
+        full, _ = model(tokens)
+        cache = KVCache(len(cfg.layer_schedule), 2, cfg.n_kv_heads, cfg.seq_len, cfg.head_dim, tokens.device, torch.float32)
+        split = rng.randint(1, 12)
+        got = [model(tokens[:, :split], kv_cache=cache)[0]]
+        got += [model(tokens[:, i : i + 1], kv_cache=cache)[0] for i in range(split, 20)]
+    torch.testing.assert_close(torch.cat(got, dim=1), full, atol=1e-4, rtol=1e-4)
+    assert len(cfg.layer_schedule) == cfg.n_layers + (cfg.n_loops - 1) * (cfg.loop_span[1] - cfg.loop_span[0])
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_property_cleaning_a_corpus_twice_changes_nothing_and_never_invents_text(seed: int) -> None:
+    from lab.data import clean_corpus, make_dirty_corpus, quality_problem
+
+    rng = random.Random(seed)
+    words = "the a dog cat ran saw big red ball tree park mom dad said happy day little girl boy played".split()
+    clean = [" ".join(rng.choice(words) for _ in range(rng.randint(60, 120))) + "." for _ in range(300)]
+    dirty, _ = make_dirty_corpus(clean, seed=seed, n_viral=10)
+    kept, removed = clean_corpus(dirty)
+    assert set(kept) <= set(dirty) and len(kept) + sum(removed.values()) == len(dirty)
+    assert all(quality_problem(doc) is None for doc in kept)
+    again, removed_again = clean_corpus(kept)
+    assert again == kept and sum(removed_again.values()) == 0

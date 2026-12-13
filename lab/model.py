@@ -39,6 +39,26 @@ class ModelConfig:
     attn_type: str = "gqa"  # "gqa" or "mla"
     kv_lora_rank: int = 128  # MLA compressed KV latent dimension
     rope_head_dim: int = 32  # MLA decoupled RoPE dimension per head
+    # Milestone 6: local attention, looped depth, multi-stream residuals (all off by default)
+    local_window: int = 0  # >0: local layers attend only to the last `local_window` tokens
+    global_every: int = 3  # with local_window > 0, every `global_every`-th layer stays global
+    n_loops: int = 1  # >1: the middle blocks run this many times with the same weights
+    n_streams: int = 1  # >1: that many residual streams with learned mixing between them
+
+    def is_local(self, layer_idx: int) -> bool:
+        return self.local_window > 0 and (layer_idx + 1) % self.global_every != 0
+
+    @property
+    def loop_span(self) -> tuple[int, int]:
+        """Blocks [lo, hi) are the looped middle; the first and last quarter run once."""
+        q = self.n_layers // 4
+        return q, self.n_layers - q
+
+    @property
+    def layer_schedule(self) -> list[int]:
+        """Block index for every layer application, in the order the forward pass runs them."""
+        lo, hi = self.loop_span
+        return [*range(lo), *(list(range(lo, hi)) * self.n_loops), *range(hi, self.n_layers)]
 
     @property
     def head_dim(self) -> int:
@@ -59,6 +79,8 @@ class ModelConfig:
         if self.n_experts > 1:
             assert 1 <= self.top_k <= self.n_experts, "top_k must be in [1, n_experts]"
         assert self.attn_type in ("gqa", "mla"), f"Unknown attn_type: {self.attn_type}"
+        assert self.n_loops >= 1 and self.n_streams >= 1 and self.global_every >= 1
+        assert self.local_window == 0 or self.attn_type == "gqa", "local attention needs attn_type='gqa'"
         if self.attn_type == "mla":
             assert self.rope_head_dim % 2 == 0 and self.rope_head_dim < self.head_dim, (
                 "rope_head_dim must be even and < head_dim for MLA"
@@ -180,6 +202,7 @@ class GroupedQueryAttention(nn.Module):
         self.n_kv_heads = cfg.n_kv_heads
         self.head_dim = cfg.head_dim
         self.n_rep = cfg.n_heads // cfg.n_kv_heads
+        self.window = cfg.local_window if cfg.is_local(layer_idx) else 0
 
         self.wq = nn.Linear(cfg.d_model, cfg.n_heads * cfg.head_dim, bias=False)
         self.wk = nn.Linear(cfg.d_model, cfg.n_kv_heads * cfg.head_dim, bias=False)
@@ -195,6 +218,7 @@ class GroupedQueryAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: KVCache | None = None,
+        slot: int | None = None,
     ) -> torch.Tensor:
         b, t, _ = x.shape
 
@@ -209,22 +233,26 @@ class GroupedQueryAttention(nn.Module):
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
+        # A looped block runs several times per token, and each run needs its own cache slot
+        pos0 = 0
         if kv_cache is not None:
-            k, v = kv_cache.update(self.layer_idx, k, v)
+            pos0 = kv_cache.pos
+            k, v = kv_cache.update(self.layer_idx if slot is None else slot, k, v)
 
-        # Flash SDPA with native GQA (enable_gqa avoids materializing repeated KV copies)
-        is_causal = kv_cache is None or (t > 1 and kv_cache.pos == 0)
-        if kv_cache is not None and t > 1 and kv_cache.pos > 0:
-            total_k = k.size(2)
-            q_pos = torch.arange(kv_cache.pos, kv_cache.pos + t, device=x.device)[:, None]
-            k_pos = torch.arange(total_k, device=x.device)[None, :]
+        # Flash SDPA with native GQA. An explicit mask is only needed for a local window,
+        # or when several new tokens arrive on top of an existing cache.
+        if self.window > 0 or (kv_cache is not None and t > 1 and pos0 > 0):
+            q_pos = torch.arange(pos0, pos0 + t, device=x.device)[:, None]
+            k_pos = torch.arange(k.size(2), device=x.device)[None, :]
             attn_mask = k_pos <= q_pos
+            if self.window > 0:
+                attn_mask = attn_mask & (k_pos > q_pos - self.window)
             y = F.scaled_dot_product_attention(
                 q, k, v, attn_mask=attn_mask, enable_gqa=(self.n_rep > 1)
             )
         else:
             y = F.scaled_dot_product_attention(
-                q, k, v, is_causal=is_causal, enable_gqa=(self.n_rep > 1)
+                q, k, v, is_causal=(kv_cache is None or t > 1), enable_gqa=(self.n_rep > 1)
             )
 
         y = y.transpose(1, 2).contiguous().view(b, t, self.n_heads * self.head_dim)
@@ -269,6 +297,7 @@ class MultiHeadLatentAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: MLACache | None = None,
+        slot: int | None = None,
     ) -> torch.Tensor:
         b, t, _ = x.shape
 
@@ -283,7 +312,7 @@ class MultiHeadLatentAttention(nn.Module):
         k_rope = apply_rope(k_rope, cos, sin).squeeze(1)  # (B, T, rope_dim)
 
         if kv_cache is not None:
-            c_kv, k_rope = kv_cache.update(self.layer_idx, c_kv, k_rope)
+            c_kv, k_rope = kv_cache.update(self.layer_idx if slot is None else slot, c_kv, k_rope)
 
         total_t = c_kv.size(1)
         k_nope = self.w_uk(c_kv).view(b, total_t, self.n_heads, self.nope_dim).transpose(1, 2)
@@ -362,6 +391,36 @@ class MoELayer(nn.Module):
         return out.view(b, t, d)
 
 
+class StreamMix(nn.Module):
+    """Learned mixing for one sublayer over n residual streams of shape (B, T, n, D).
+
+    A static version of mHC (Xie et al., 2025): the sublayer reads a weighted sum of the
+    streams (`pre`), its output is added to every stream with its own weight (`post`), and
+    the streams are mixed by a doubly stochastic matrix (`res`), so mixing can move signal
+    between streams without growing or shrinking it. mHC also makes the three input-dependent.
+    """
+
+    def __init__(self, n_streams: int, read_idx: int) -> None:
+        super().__init__()
+        pre = torch.full((n_streams,), -4.0)
+        pre[read_idx % n_streams] = 4.0  # each sublayer starts out reading one stream
+        self.pre = nn.Parameter(pre)
+        self.post = nn.Parameter(torch.zeros(n_streams))  # 2 * sigmoid(0) = 1: write to all
+        self.res = nn.Parameter(4.0 * torch.eye(n_streams))  # starts close to the identity
+
+    def weights(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        res = torch.exp(self.res.float())
+        for _ in range(20):  # Sinkhorn-Knopp: normalize columns, then rows, until both sum to 1
+            res = res / res.sum(dim=0, keepdim=True)
+            res = res / res.sum(dim=1, keepdim=True)
+        return torch.sigmoid(self.pre.float()), 2.0 * torch.sigmoid(self.post.float()), res
+
+    def forward(self, x: torch.Tensor, sublayer) -> torch.Tensor:
+        pre, post, res = (w.to(x.dtype) for w in self.weights())
+        out = sublayer(torch.einsum("btnd,n->btd", x, pre))  # (B, T, D)
+        return torch.einsum("ij,btjd->btid", res, x) + post[None, None, :, None] * out.unsqueeze(2)
+
+
 class TransformerBlock(nn.Module):
     def __init__(self, cfg: ModelConfig, layer_idx: int) -> None:
         super().__init__()
@@ -373,6 +432,8 @@ class TransformerBlock(nn.Module):
         )
         self.norm2 = RMSNorm(cfg.d_model, cfg.norm_eps)
         self.mlp: nn.Module = MoELayer(cfg) if cfg.n_experts > 1 else SwiGLU(cfg.d_model, cfg.d_ff)
+        self.mix_attn = StreamMix(cfg.n_streams, 2 * layer_idx) if cfg.n_streams > 1 else None
+        self.mix_mlp = StreamMix(cfg.n_streams, 2 * layer_idx + 1) if cfg.n_streams > 1 else None
 
     def forward(
         self,
@@ -380,10 +441,19 @@ class TransformerBlock(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: KVCache | MLACache | None = None,
+        slot: int | None = None,
     ) -> torch.Tensor:
-        x = x + self.attn(self.norm1(x), cos, sin, kv_cache)
-        x = x + self.mlp(self.norm2(x))
-        return x
+        def attn(h: torch.Tensor) -> torch.Tensor:
+            return self.attn(self.norm1(h), cos, sin, kv_cache, slot)
+
+        def mlp(h: torch.Tensor) -> torch.Tensor:
+            return self.mlp(self.norm2(h))
+
+        if self.mix_attn is None:
+            x = x + attn(x)
+            return x + mlp(x)
+        x = self.mix_attn(x, attn)
+        return self.mix_mlp(x, mlp)
 
 
 class Transformer(nn.Module):
@@ -403,9 +473,13 @@ class Transformer(nn.Module):
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
 
+        # One learned gate per extra loop pass. Zero at the start, so a looped model begins
+        # as the same function as the unlooped one and opens the loop as it trains.
+        self.loop_gate = nn.Parameter(torch.zeros(cfg.n_loops - 1)) if cfg.n_loops > 1 else None
+
         self.apply(self._init_weights)
-        # Scale residual projections by 1/sqrt(2*n_layers) for clean initial variance
-        resid_std = 0.02 / math.sqrt(2 * cfg.n_layers)
+        # Scale residual projections by 1/sqrt(2 * layer applications) for clean initial variance
+        resid_std = 0.02 / math.sqrt(2 * len(cfg.layer_schedule))
         for block in self.blocks:
             nn.init.normal_(block.attn.wo.weight, mean=0.0, std=resid_std)
             if isinstance(block.mlp, MoELayer):
@@ -446,9 +520,19 @@ class Transformer(nn.Module):
 
     def flops_per_token(self, seq_len: int | None = None) -> float:
         """Exact training FLOPs/token: 6 * N_active_non_emb + 12 * L * H * D * T (PaLM/Chinchilla)."""
-        t = seq_len or self.cfg.seq_len
+        cfg = self.cfg
+        t = seq_len or cfg.seq_len
         n = self.active_params(non_embedding=True)
-        return 6.0 * n + 12.0 * self.cfg.n_layers * self.cfg.n_heads * self.cfg.head_dim * t
+        # A looped block's weights are used once per pass, so they count once per pass
+        lo, hi = cfg.loop_span
+        inactive = 0
+        if cfg.n_experts > 1:
+            inactive = (cfg.n_experts - cfg.top_k) * 3 * cfg.d_model * cfg.expert_d_ff
+        looped = sum(sum(p.numel() for p in self.blocks[i].parameters()) - inactive for i in range(lo, hi))
+        n += (cfg.n_loops - 1) * looped
+        # A local layer only scores the last `local_window` tokens
+        attn_t = sum(min(t, cfg.local_window) if cfg.is_local(i) else t for i in cfg.layer_schedule)
+        return 6.0 * n + 12.0 * cfg.n_heads * cfg.head_dim * attn_t
 
     def forward(
         self,
@@ -466,8 +550,28 @@ class Transformer(nn.Module):
         sin = self.rope_sin[pos_offset : pos_offset + t]
 
         x = self.tok_emb(idx)  # (B, T, D)
-        for block in self.blocks:
-            x = block(x, cos, sin, kv_cache)
+        if self.cfg.n_streams > 1:
+            x = x.unsqueeze(2).repeat(1, 1, self.cfg.n_streams, 1)  # (B, T, n, D): n copies
+
+        lo, hi = self.cfg.loop_span
+        slot = 0  # index of this layer application, which is also its KV cache slot
+        for i in range(lo):
+            x = self.blocks[i](x, cos, sin, kv_cache, slot)
+            slot += 1
+        prelude = x
+        for loop in range(self.cfg.n_loops):
+            if loop > 0:
+                # Each pass starts again from the prelude, plus the previous pass's output
+                x = prelude + self.loop_gate[loop - 1].to(x.dtype) * x
+            for i in range(lo, hi):
+                x = self.blocks[i](x, cos, sin, kv_cache, slot)
+                slot += 1
+        for i in range(hi, self.cfg.n_layers):
+            x = self.blocks[i](x, cos, sin, kv_cache, slot)
+            slot += 1
+
+        if self.cfg.n_streams > 1:
+            x = x.mean(dim=2)
 
         if kv_cache is not None:
             kv_cache.advance(t)
@@ -516,7 +620,7 @@ class Transformer(nn.Module):
         cache: KVCache | MLACache
         if self.cfg.attn_type == "mla":
             cache = MLACache(
-                n_layers=self.cfg.n_layers,
+                n_layers=len(self.cfg.layer_schedule),
                 batch_size=b,
                 max_seq_len=max_len,
                 kv_lora_rank=self.cfg.kv_lora_rank,
@@ -526,7 +630,7 @@ class Transformer(nn.Module):
             )
         else:
             cache = KVCache(
-                n_layers=self.cfg.n_layers,
+                n_layers=len(self.cfg.layer_schedule),
                 batch_size=b,
                 n_kv_heads=self.cfg.n_kv_heads,
                 max_seq_len=max_len,

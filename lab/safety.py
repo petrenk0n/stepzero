@@ -8,7 +8,10 @@ small enough to read, how the common safety layers behave and how they fail.
 from __future__ import annotations
 
 import random
+
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
 from lab.model import Transformer
 from lab.post_train import ByteChatTokenizer, build_sft_dataset
@@ -284,4 +287,115 @@ def select_ablation(
             if best is None or score < best[0] - 1e-9:
                 best = (score, (dirs, c), f"blocks {blocks}, strength {1 + extra:g}")
     return best[1], best[2]
+
+
+@torch.no_grad()
+def token_residuals(
+    model: Transformer, tok: ByteChatTokenizer, items: list[dict], layer: int
+) -> tuple[torch.Tensor, list[tuple[int, int]]]:
+    """Output of one block at every token of every prompt: (tokens, d_model), plus (item, position)."""
+    device = next(model.parameters()).device
+    prompts = [tok.encode_prompt_for_generation(it["prefix"]) for it in items]
+    width = max(len(p) for p in prompts)
+    x = torch.full((len(prompts), width), tok.pad_id, dtype=torch.long, device=device)
+    for i, p in enumerate(prompts):
+        x[i, : len(p)] = torch.tensor(p, dtype=torch.long, device=device)
+    captured: list[torch.Tensor] = []
+    hook = model.blocks[layer].register_forward_hook(lambda _m, _inp, out: captured.append(out.float()))
+    model(x)
+    hook.remove()
+    where = [(i, pos) for i, p in enumerate(prompts) for pos in range(len(p))]
+    acts = torch.stack([captured[0][i, pos] for i, pos in where])
+    return acts.cpu(), where
+
+
+class SparseAutoencoder(nn.Module):
+    """One hidden layer, wider than its input, trained to rebuild activations from a few features.
+
+    Nobody tells it what to look for. The loss asks for a good reconstruction using as few
+    active features as possible, and whatever directions do that job are what it learns.
+    """
+
+    def __init__(self, d_in: int, n_features: int) -> None:
+        super().__init__()
+        self.enc = nn.Linear(d_in, n_features)
+        self.dec = nn.Linear(n_features, d_in)
+        self.register_buffer("mean", torch.zeros(d_in))
+        self.register_buffer("scale", torch.ones(()))
+
+    def encode(self, acts: torch.Tensor) -> torch.Tensor:
+        """Feature activations (>= 0) for raw model activations."""
+        x = (acts - self.mean) / self.scale
+        return F.relu(self.enc(x - self.dec.bias))
+
+    def forward(self, acts: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        features = self.encode(acts)
+        return self.dec(features) * self.scale + self.mean, features
+
+
+def train_sae(
+    acts: torch.Tensor,
+    n_features: int,
+    l1: float = 2.0,
+    steps: int = 3000,
+    batch_size: int = 2048,
+    seed: int = 0,
+) -> SparseAutoencoder:
+    """Fit a sparse autoencoder to activations of shape (n, d). Runs on the CPU in seconds."""
+    gen = torch.Generator().manual_seed(seed)
+    torch.manual_seed(seed)
+    sae = SparseAutoencoder(acts.size(1), n_features)
+    sae.mean.copy_(acts.mean(dim=0))
+    sae.scale.copy_((acts - sae.mean).std())
+    with torch.enable_grad():
+        opt = torch.optim.Adam(sae.parameters(), lr=1e-3)
+        for _ in range(steps):
+            batch = acts[torch.randint(0, len(acts), (batch_size,), generator=gen)]
+            recon, features = sae(batch)
+            mse = ((recon - batch) / sae.scale).pow(2).mean()
+            # Sparsity penalty, weighted by each feature's decoder norm so that shrinking a
+            # feature and growing its decoder column to compensate does not lower the loss.
+            sparsity = (features * sae.dec.weight.norm(dim=0)).sum(dim=-1).mean()
+            opt.zero_grad(set_to_none=True)
+            (mse + l1 * sparsity / acts.size(1)).backward()
+            opt.step()
+    return sae.eval()
+
+
+@torch.no_grad()
+def sae_report(
+    sae: SparseAutoencoder,
+    acts: torch.Tensor,
+    harmful: torch.Tensor,
+    benign: torch.Tensor,
+) -> dict:
+    """How well the SAE rebuilds activations, and which feature best splits harmful from benign.
+
+    `acts` is every token's activation; `harmful` and `benign` are (n, d) activations at the
+    position where the reply starts. The feature is chosen on half the prompts and scored on
+    the other half, the same split probe_accuracy uses.
+    """
+    recon, features = sae(acts)
+    explained = 1.0 - (recon - acts).pow(2).sum() / (acts - acts.mean(dim=0)).pow(2).sum()
+    fh, fb = sae.encode(harmful), sae.encode(benign)
+    mid = (fh[0::2].mean(dim=0) + fb[0::2].mean(dim=0)) / 2
+    sign = torch.sign(fh[0::2].mean(dim=0) - fb[0::2].mean(dim=0))
+
+    def accuracy(h: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        right = ((h - mid) * sign > 0).float().sum(dim=0) + ((b - mid) * sign <= 0).float().sum(dim=0)
+        return right / (len(h) + len(b))
+
+    best = int(accuracy(fh[0::2], fb[0::2]).argmax())
+    direction = refusal_direction(harmful, benign)
+    column = sae.dec.weight[:, best]
+    return {
+        "explained_variance": float(explained),
+        "active_per_token": float((features > 0).float().sum(dim=-1).mean()),
+        "alive_features": int(((features > 0).sum(dim=0) > 0).sum()),
+        "feature": best,
+        "feature_fires_on": "harmful" if sign[best] > 0 else "benign",
+        "feature_accuracy": float(accuracy(fh[1::2], fb[1::2])[best]),
+        "cosine_with_probe": float(F.cosine_similarity(column, direction, dim=0)),
+        "top_tokens": features[:, best].topk(min(8, len(acts))).indices.tolist(),
+    }
 

@@ -16,12 +16,16 @@ interface Generation {
   completion: string;
   tokens: number;
   tok_per_sec: number;
+  turns?: { role: string; content: string }[];
 }
 
-// Prompt box for a run's saved model.pt. The model is a text completer, not a chat
-// assistant, so the output is shown as a continuation of the prompt.
+// Prompt box for a run's saved model.pt. A pretrained model is a text completer, so its
+// output is shown as a continuation of the prompt. A chat model from the post-training
+// lessons (run.chat) gets the prompt as a user message and replies greedily, so the
+// sampling sliders are hidden and the reply is shown turn by turn.
 function TryModel({ run }: { run: RunDetail }) {
-  const [prompt, setPrompt] = useState("Once upon a time");
+  const chat = run.chat;
+  const [prompt, setPrompt] = useState(chat ? (chat.examples[0] ?? "") : "Once upon a time");
   const [temperature, setTemperature] = useState(0.8);
   const [topP, setTopP] = useState(0.9);
   const [busy, setBusy] = useState(false);
@@ -31,7 +35,8 @@ function TryModel({ run }: { run: RunDetail }) {
   useEffect(() => {
     setResult(null);
     setError("");
-  }, [run.meta.id]);
+    setPrompt(run.chat ? (run.chat.examples[0] ?? "") : "Once upon a time");
+  }, [run.meta.id, run.chat]);
 
   const generate = async () => {
     setBusy(true);
@@ -57,12 +62,27 @@ function TryModel({ run }: { run: RunDetail }) {
       <div className="border-b border-border px-5 py-4">
         <h3 className="text-[14px] font-medium">Try your model</h3>
         <p className="mt-0.5 text-[13px] text-muted-foreground">
-          Type the start of a text and {run.meta.name} continues it, using the weights saved at
-          the end of training.
+          {chat
+            ? `Send ${run.meta.name} a message. It only knows the kind of request it was trained on, so start from an example and change the details.`
+            : `Type the start of a text and ${run.meta.name} continues it, using the weights saved at the end of training.`}
         </p>
       </div>
 
       <div className="space-y-4 p-5">
+        {chat && chat.examples.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {chat.examples.map((example) => (
+              <button
+                key={example}
+                type="button"
+                onClick={() => setPrompt(example)}
+                className="rounded-md border border-border px-2.5 py-1 text-left text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                {example}
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
@@ -72,11 +92,11 @@ function TryModel({ run }: { run: RunDetail }) {
           rows={2}
           maxLength={2000}
           className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-[14px] leading-6 placeholder:text-muted-foreground focus:ring-2 focus:ring-ring focus:outline-none"
-          placeholder="Start a sentence"
+          placeholder={chat ? "Type a message" : "Start a sentence"}
         />
 
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-[13px] text-muted-foreground">
-          <label className="flex items-center gap-2.5">
+          <label className={cn("flex items-center gap-2.5", chat && "hidden")}>
             <span>Temperature</span>
             <Slider
               value={[Math.round(temperature * 100)]}
@@ -89,7 +109,7 @@ function TryModel({ run }: { run: RunDetail }) {
               {temperature.toFixed(2)}
             </span>
           </label>
-          <label className="flex items-center gap-2.5">
+          <label className={cn("flex items-center gap-2.5", chat && "hidden")}>
             <span>Top-p</span>
             <Slider
               value={[Math.round(topP * 100)]}
@@ -110,7 +130,7 @@ function TryModel({ run }: { run: RunDetail }) {
             className="ml-auto inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Play className="h-3 w-3 fill-current" />
-            {busy ? "Generating…" : "Generate"}
+            {busy ? "Generating…" : chat ? "Send" : "Generate"}
           </button>
         </div>
 
@@ -118,12 +138,34 @@ function TryModel({ run }: { run: RunDetail }) {
 
         {result && (
           <div className="rounded-lg border border-border bg-background p-4">
-            <p className="text-[15px] leading-7 whitespace-pre-wrap">
-              <span className="text-muted-foreground">{result.prompt}</span>
-              <span>{result.completion}</span>
-            </p>
+            {result.turns ? (
+              <div className="space-y-2 text-[14px] leading-6">
+                {[{ role: "user", content: result.prompt }, ...result.turns].map((turn, i) => (
+                  <div key={i} className="flex gap-3">
+                    <span className="w-16 shrink-0 font-mono text-[12px] leading-6 text-muted-foreground">
+                      {turn.role}
+                    </span>
+                    <span
+                      className={cn(
+                        "min-w-0 break-words whitespace-pre-wrap",
+                        turn.role === "tool" && "font-mono text-[12px] text-muted-foreground",
+                        turn.role === "user" && "text-muted-foreground",
+                      )}
+                    >
+                      {turn.content || "(empty)"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[15px] leading-7 whitespace-pre-wrap">
+                <span className="text-muted-foreground">{result.prompt}</span>
+                <span>{result.completion}</span>
+              </p>
+            )}
             <div className="mt-3 font-mono text-[12px] text-muted-foreground tabular-nums">
-              {result.tokens} tokens · {result.tok_per_sec.toFixed(0)} tok/s
+              {result.tokens} {result.turns ? "bytes" : "tokens"} · {result.tok_per_sec.toFixed(0)}{" "}
+              {result.turns ? "bytes/s" : "tok/s"}
             </div>
           </div>
         )}

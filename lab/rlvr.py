@@ -15,9 +15,7 @@ import torch
 import torch.nn.functional as F
 
 from lab.model import Transformer
-from lab.post_train import AST_ID, END_ID, PAD_ID, TOOL_ID, ByteChatTokenizer
-
-TOOL_ERROR = '{"status":"error","msg":"unknown tool call"}'
+from lab.post_train import AST_ID, END_ID, PAD_ID, TOOL_ERROR, TOOL_ID, ByteChatTokenizer
 
 # For each task type: the JSON field that holds the answer, and a plausible wrong field.
 ANSWER_FIELDS = {"Answer": ("result", "latency_ms"), "Total": ("total_usd", "unit_usd")}

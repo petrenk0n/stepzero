@@ -132,7 +132,7 @@ Select the runs in the sidebar and compare:
 - **No baseline** uses the raw reward as the advantage. Only passing attempts move the policy, so it improves more slowly (about 60% in our run).
 - **Group of 2** gives each task very little to compare against, and many groups come back with two identical rewards. Watch **Groups with a signal**.
 - **No KL penalty** lets the policy drift. In our run **KL divergence** grew several times larger than the baseline's, tool-call accuracy slipped, and Pass@1 stalled near 50%.
-- **Rollouts** shows one held-out episode per evaluation, with both of the model's turns and the reward.
+- **Rollouts** shows one held-out episode per evaluation, with both of the model's turns and the reward. The run saves its model, and **Try your model** on the same tab lets you send it a request and watch it call the tool.
 
 ## 6. Check yourself
 

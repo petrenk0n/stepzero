@@ -18,6 +18,7 @@ from lab.post_train import (
     build_sft_dataset,
     pad_sft_batch,
     post_train_model_config,
+    save_chat_model,
 )
 from lab.rlvr import (
     VERIFIERS,
@@ -204,6 +205,10 @@ def main() -> None:
             mon.log(step=update, tokens=total_tokens, metrics=metrics)
 
         emit(f"grpo complete | elapsed={time.perf_counter() - t_start:.1f}s")
+        system = val_data[0]["turns"][0]["content"]
+        examples = [ex["turns"][1]["content"] for ex in val_data[:3]]
+        path = save_chat_model(model, mon.run_dir, system, examples, tools=True)
+        emit(f"saved model -> {path}")
 
 
 if __name__ == "__main__":

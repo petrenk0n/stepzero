@@ -2823,7 +2823,197 @@ const EvalNoiseWidget = memo(function EvalNoiseWidget() {
   );
 });
 
+const STORY_A =
+  "Once upon a time there was a little dog named Max. Max loved to play in the park with his red ball. One day the ball rolled into the pond, and a kind duck pushed it back to him.";
+const STORY_B =
+  "Lily found a small seed in the garden. She put it in the dirt and gave it water every day. Soon a tall yellow flower grew, and Lily showed it to her mom with a big smile.";
+const SCRAPED_DOCS: { label: string; text: string }[] = [
+  { label: "Story", text: STORY_A },
+  { label: "Story", text: STORY_B },
+  { label: "Same story again", text: STORY_A },
+  { label: "Same story, footer added", text: `${STORY_B} Read more stories on our site.` },
+  { label: "Spam", text: Array(8).fill("Click here to win a free prize!").join(" ") },
+  {
+    label: "Number table",
+    text: "3f2a 90211 0b7c 44810 a91e 10377 77d0 62915 1c4b 30086 e2f9 51720 08aa 19443 5d61 87302 c0d4 23958 91be 70164 4a07 55231 f38c 16890",
+  },
+  { label: "Cut-off story", text: "Tom had a blue kite. It went up, up" },
+];
+
+function wordGrams(text: string, k = 3): Set<string> {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const grams = new Set<string>();
+  for (let i = 0; i + k <= words.length; i++) grams.add(words.slice(i, i + k).join(" "));
+  return grams;
+}
+
+const DataCleanWidget = memo(function DataCleanWidget() {
+  const [minLen, setMinLen] = useState(120);
+  const [minLetters, setMinLetters] = useState(0.8);
+  const [minUnique, setMinUnique] = useState(0.2);
+  const [overlap, setOverlap] = useState(0.5);
+
+  const rows = useMemo(() => {
+    const kept: Set<string>[] = [];
+    return SCRAPED_DOCS.map((doc) => {
+      const text = doc.text;
+      const letters = [...text].filter((c) => /[A-Za-z\s]/.test(c)).length / text.length;
+      const words = text.toLowerCase().match(/[a-z']+/g) ?? [];
+      const unique = words.length ? new Set(words).size / words.length : 0;
+      let reason = "";
+      if (text.length < minLen) reason = "too short";
+      else if (letters < minLetters) reason = "not prose";
+      else if (unique < minUnique) reason = "repetitive";
+      else {
+        const grams = wordGrams(text);
+        let best = 0;
+        for (const other of kept) {
+          const shared = [...grams].filter((g) => other.has(g)).length;
+          best = Math.max(best, shared / (grams.size + other.size - shared));
+        }
+        if (best >= 0.999) reason = "exact duplicate";
+        else if (best >= overlap) reason = `near duplicate (${(best * 100).toFixed(0)}% shared)`;
+        else kept.push(grams);
+      }
+      return { ...doc, reason, chars: text.length, letters, unique };
+    });
+  }, [minLen, minLetters, minUnique, overlap]);
+  const nKept = rows.filter((r) => !r.reason).length;
+
+  return (
+    <WidgetShell
+      title="Seven scraped documents, four rules"
+      subtitle="The rules run top to bottom, the way lab/data.py applies them. Move a threshold and watch what it lets through or throws away."
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ControlSlider label="Shortest document kept" value={minLen} display={`${minLen} characters`} min={0} max={250} step={10} onChange={setMinLen} />
+        <ControlSlider label="Letters and spaces, at least" value={minLetters} display={`${(minLetters * 100).toFixed(0)}%`} min={0} max={1} step={0.05} onChange={setMinLetters} />
+        <ControlSlider label="Distinct words, at least" value={minUnique} display={`${(minUnique * 100).toFixed(0)}%`} min={0} max={0.9} step={0.05} onChange={setMinUnique} />
+        <ControlSlider label="Near-duplicate if overlap reaches" value={overlap} display={`${(overlap * 100).toFixed(0)}%`} min={0.1} max={1} step={0.05} onChange={setOverlap} />
+      </div>
+
+      <div className="mt-5 space-y-2">
+        {rows.map((r, i) => (
+          <div
+            key={i}
+            className={cn(
+              "rounded-lg border border-border p-3 transition-opacity",
+              r.reason ? "bg-card opacity-55" : "bg-card",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11.5px]">
+              <span className="font-medium text-foreground">{r.label}</span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {r.chars} chars · {(r.letters * 100).toFixed(0)}% letters · {(r.unique * 100).toFixed(0)}% distinct
+              </span>
+              <span className={cn("font-mono", r.reason ? "text-warn" : "text-good")}>
+                {r.reason ? `removed: ${r.reason}` : "kept"}
+              </span>
+            </div>
+            <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{r.text}</p>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        <strong className="text-foreground">{nKept} of {rows.length}</strong> documents kept. Two are worth
+        keeping. Raise "Distinct words" far enough and the rule starts removing real stories, which repeat
+        small words all the time. Every threshold trades junk let through against good text thrown away.
+      </p>
+    </WidgetShell>
+  );
+});
+
+const ArchLabWidget = memo(function ArchLabWidget() {
+  const [layers, setLayers] = useState(12);
+  const [logT, setLogT] = useState(12);
+  const [logW, setLogW] = useState(10);
+  const [every, setEvery] = useState(6);
+  const [local, setLocal] = useState(true);
+  const [loops, setLoops] = useState(1);
+  const context = 2 ** logT;
+  const windowSize = 2 ** logW;
+
+  // Same rules as ModelConfig.is_local and ModelConfig.layer_schedule in lab/model.py
+  const q = Math.floor(layers / 4);
+  const middle = Array.from({ length: layers - 2 * q }, (_, i) => q + i);
+  const schedule = [
+    ...Array.from({ length: q }, (_, i) => ({ layer: i, pass: 0 })),
+    ...Array.from({ length: loops }, (_, pass) => middle.map((layer) => ({ layer, pass }))).flat(),
+    ...Array.from({ length: q }, (_, i) => ({ layer: layers - q + i, pass: 0 })),
+  ];
+  const isLocal = (layer: number) => local && (layer + 1) % every !== 0;
+  const span = (layer: number) => (isLocal(layer) ? Math.min(context, windowSize) : context);
+  const cached = schedule.reduce((sum, s) => sum + span(s.layer), 0);
+  const cachedPlain = layers * context;
+  const fmt = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : `${n}`);
+
+  return (
+    <WidgetShell
+      title="Which layers run, how often, and how far each one looks"
+      subtitle="One square per layer application, in the order a token passes through them."
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        <ControlSlider label="Stored layers" value={layers} display={`${layers}`} min={4} max={24} step={1} onChange={setLayers} />
+        <ControlSlider label="Context length" value={logT} display={`${context.toLocaleString()} tokens`} min={8} max={17} step={1} onChange={setLogT} />
+        <ControlSlider label="Passes through the middle" value={loops} display={`${loops}`} min={1} max={4} step={1} onChange={setLoops} />
+        <ControlSlider label="Local window" value={logW} display={`${windowSize.toLocaleString()} tokens`} min={5} max={12} step={1} onChange={setLogW} />
+        <ControlSlider label="A global layer every" value={every} display={`${every} layers`} min={2} max={8} step={1} onChange={setEvery} />
+        <label className="flex items-center justify-between gap-3 self-end text-[11.5px] text-muted-foreground">
+          <span>Use local layers</span>
+          <Switch checked={local} onCheckedChange={setLocal} />
+        </label>
+      </div>
+
+      <div className="mt-5 flex flex-wrap gap-1">
+        {schedule.map((s, i) => (
+          <div
+            key={i}
+            title={`layer ${s.layer}${loops > 1 && middle.includes(s.layer) ? `, pass ${s.pass + 1}` : ""}`}
+            className={cn(
+              "flex h-8 w-8 items-center justify-center rounded font-mono text-[10.5px] tabular-nums",
+              isLocal(s.layer) ? "border border-border bg-secondary text-muted-foreground" : "bg-link/60 text-foreground",
+              loops > 1 && middle.includes(s.layer) && "ring-1 ring-foreground/40",
+            )}
+          >
+            {s.layer}
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11.5px] text-muted-foreground">
+        <span><span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-sm bg-link/60 align-middle" />global: sees the whole context</span>
+        <span><span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-sm border border-border bg-secondary align-middle" />local: sees the last {windowSize.toLocaleString()} tokens</span>
+        {loops > 1 && <span>outlined: weights reused on every pass</span>}
+      </div>
+
+      <div className="mt-4 grid gap-3 font-mono text-[11.5px] tabular-nums sm:grid-cols-3">
+        <div className="rounded-lg border border-border bg-card p-3">
+          <div className="text-muted-foreground">Layers stored / applied</div>
+          <div className="mt-1 text-[14px] text-foreground">{layers} / {schedule.length}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-3">
+          <div className="text-muted-foreground">Cached keys and values per head</div>
+          <div className="mt-1 text-[14px] text-foreground">{fmt(cached)} token slots</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-3">
+          <div className="text-muted-foreground">Against {layers} global layers, one pass</div>
+          <div className={cn("mt-1 text-[14px]", cached <= cachedPlain ? "text-good" : "text-warn")}>
+            {((cached / cachedPlain) * 100).toFixed(0)}% of the cache
+          </div>
+        </div>
+      </div>
+      <p className="mt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+        A local layer only needs the last {windowSize.toLocaleString()} tokens of its cache, however long the
+        context gets, so the saving grows with context length. A loop goes the other way: no new weights,
+        but every extra pass is another set of layer applications to compute and cache.
+      </p>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
+  "data-clean": DataCleanWidget,
+  "arch-lab": ArchLabWidget,
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
   "cross-entropy": CrossEntropyWidget,

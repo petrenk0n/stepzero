@@ -22,6 +22,7 @@ from lab.post_train import (
     merge_lora,
     pad_sft_batch,
     post_train_model_config,
+    save_chat_model,
     sequence_logprobs,
 )
 
@@ -293,6 +294,8 @@ def main() -> None:
             emit(f"merged LoRA into base weights | max_logit_diff={max_diff:.2e}")
 
         emit(f"dpo complete | elapsed={time.perf_counter() - t_start:.1f}s")
+        path = save_chat_model(policy, mon.run_dir, "", [p["prompt"] for p in val_pairs[:8]])
+        emit(f"saved model -> {path}")
 
 
 if __name__ == "__main__":

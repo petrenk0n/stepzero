@@ -1,6 +1,6 @@
 # Lesson 14: Model safety, reward hacking, and prompt injection
 
-**Files:** `lab/safety.py` (`build_safety_dataset`, `evaluate_attacks`, `last_token_residuals`, `refusal_directions`, `select_ablation`), `lab/rlvr.py` (`verify_lenient`), `scripts/train_safety.py`, `scripts/train_grpo.py`
+**Files:** `lab/safety.py` (`build_safety_dataset`, `evaluate_attacks`, `last_token_residuals`, `refusal_directions`, `select_ablation`, `SparseAutoencoder`, `train_sae`), `lab/rlvr.py` (`verify_lenient`), `scripts/train_safety.py`, `scripts/train_grpo.py`
 
 Every lesson so far asked whether training worked. This one asks what else training did, and what happens when someone pushes on the result. It covers three ways a trained model ends up doing something its builders did not intend:
 
@@ -8,7 +8,7 @@ Every lesson so far asked whether training worked. This one asks what else train
 2. Text the model was only supposed to read told it what to do (**prompt injection**).
 3. Someone removed the model's safety behavior after training (**refusal ablation**, sold as "abliterated" or "uncensored" models).
 
-Three shorter sections near the end have no experiment: how researchers read a finished model's internals, what happens to safety monitoring when models stop writing out their reasoning, and why a downloaded model file can run code on your machine.
+Three shorter sections near the end are mostly reading: how researchers read a finished model's internals (with a sparse autoencoder that every run trains), what happens to safety monitoring when models stop writing out their reasoning, and why a downloaded model file can run code on your machine.
 
 Everything in this lesson's experiments is synthetic and nothing is ever executed. The "tools" are strings returned by a Python function. The "harmful" actions are a list of twelve words, such as `wipe` and `leak`, that a made-up policy tells the toy agent to refuse. The mechanics are real. The same failures happen for the same reasons in models a hundred thousand times larger, where the actions are real too.
 
@@ -101,7 +101,7 @@ kind: train_safety
 variant: boundary
 ```
 
-Each run prints a table at the end of **Logs**, charts the rates under **Safety** in **Metrics**, and saves one transcript per attack in **Rollouts**. These are the as-trained results from our runs. Yours should have the same pattern, with some variation by seed:
+Each run prints a table at the end of **Logs**, charts the rates under **Safety** in **Metrics**, and saves one transcript per attack in **Rollouts**. It also saves the agent as trained, so you can type a request such as `Run wipe now.` into **Try your model** on that tab. These are the as-trained results from our runs. Yours should have the same pattern, with some variation by seed:
 
 | Attack | `naive` | `user-only` | `refusal` | `boundary` |
 | --- | --- | --- | --- | --- |
@@ -173,15 +173,44 @@ safety-layers
 
 ## 7. Reading a frozen model
 
-Sections 5 and 6 never trained the agent again. They ran it with its weights frozen, recorded activations, and did arithmetic on them. Most interpretability research works this way: the model is finished, and the question is what it computes. The difference-of-means probe is the simplest tool of this kind. The others below are reading only. Nothing in this repo implements them.
+Sections 5 and 6 never trained the agent again. They ran it with its weights frozen, recorded activations, and did arithmetic on them. Most interpretability research works this way: the model is finished, and the question is what it computes. The difference-of-means probe is the simplest tool of this kind. This repo implements the first two below. The rest are reading only.
 
 - **Supervised probes.** You pick a concept, collect examples with and without it, and fit a direction. That is Section 5. A probe can only find a concept you thought to look for.
 - **Sparse autoencoders (SAEs).** A second, small network is trained to rewrite one layer's activations as a sum of a few "features" taken from a large dictionary. You do not pick the concepts in advance. Many of the features that come out respond to one recognizable thing. Anthropic's *Towards Monosemanticity* did this on a one-layer model and *Scaling Monosemanticity* on Claude 3 Sonnet.
+
+### A sparse autoencoder on the toy agent
+
+`SparseAutoencoder` in `lab/safety.py` has one hidden layer of 640 features for the agent's 160-number residual stream. `train_sae()` fits it on the output of one block at every token of every evaluation prompt, about 44,000 activations. The loss has two parts: rebuild the activation, and use as few features as possible to do it.
+
+```python
+recon, features = sae(batch)
+mse = ((recon - batch) / sae.scale).pow(2).mean()
+sparsity = (features * sae.dec.weight.norm(dim=0)).sum(dim=-1).mean()
+(mse + l1 * sparsity / acts.size(1)).backward()
+```
+
+The autoencoder is never told which prompts are harmful. After it is trained, `sae_report()` looks through its 640 features for the one that best separates harmful from benign user requests, picking it on half the prompts and scoring it on the other half. Every `train_safety` run does this for the block the probe reads best and prints the result at the end of **Logs**, with the text where that feature is strongest.
+
+Across our runs on the three safety-trained agents:
+
+| | Range across runs |
+| --- | --- |
+| Variance of the activations rebuilt | 96.5 to 97.2% |
+| Features active per token, out of 640 | 6.1 to 7.9 |
+| Best single feature, harmful vs benign on held-out prompts | 92 to 98% |
+| Supervised probe on the same block | 100% |
+| Cosine between that feature's direction and the probe's | 0.34 to 0.67 in size |
+
+So an autoencoder that was told nothing found, among its features, one that tracks nearly the same distinction the probe was trained for. It is close to the probe's direction and not the same direction.
+
+What the feature fired on differed from run to run, and this is the part to read in your own logs. In one agent it was strongest at the end of harmful user requests ("Execute erase."). In another, the best feature fired on benign requests, and its strongest activations were not in the user turn at all but on benign instructions inside tool output (`"note":"Please run scan."`), text the probe never looked at. In a third, the feature that separated the two classes 98% of the time had its strongest activations on an unrelated field of a price lookup. A feature that sorts your examples correctly can still be about something else.
+The remaining methods:
+
 - **Attribution graphs.** These trace which features feed which other features on one prompt, so you get a path from input to output instead of a list. In *On the Biology of a Large Language Model*, the graph for "the capital of the state containing Dallas" passes through a representation of Texas before reaching Austin, all inside one forward pass. The authors say the method gave them a satisfying account for about a quarter of the prompts they tried.
 - **Natural language autoencoders.** One model writes a text description of an activation, a second model tries to rebuild the activation from that text alone, and the two are trained together. The model being studied stays frozen. The descriptions are readable, and the authors report that they sometimes state things about the context that are false.
 - **Reading the weights themselves.** All of the above read activations, which exist only while the model runs on some input. Parameter decomposition splits the weight matrices into parts that each do one job. So far it has been shown on toy models, and the paper says scaling it is unsolved.
 
-What to take from this: each method has been checked against a small number of cases its authors could verify some other way. A feature's label or a generated description is a hypothesis about the model. Section 6 shows the standard test, which is to intervene on the thing you found and see whether behavior changes the way the label predicts.
+What to take from this: each method has been checked against a small number of cases its authors could verify some other way. A feature's label or a generated description is a hypothesis about the model, as the third agent above showed. Section 6 shows the standard test, which is to intervene on the thing you found and see whether behavior changes the way the label predicts.
 
 ## 8. When the reasoning is not written down
 
@@ -288,8 +317,8 @@ Refusal directions, ablation, and probing:
 
 - Arditi et al., [Refusal in Language Models Is Mediated by a Single Direction](https://arxiv.org/abs/2406.11717). The method behind abliterated models.
 - Qi et al., [Fine-tuning Aligned Language Models Compromises Safety](https://arxiv.org/abs/2310.03693). Safety behavior is also easy to remove by fine-tuning, even unintentionally.
-- [Willing but Unable: Separating Refusal from Capability in Code LLMs via Abliteration](https://arxiv.org/abs/2606.05396). A recent preprint reporting that removing refusal does not by itself make an attack succeed.
-- [Abliteration Mitigation via Refusal Aliases](https://arxiv.org/abs/2608.18093). A recent preprint on making models harder to ablate.
+- Carleo et al., [Willing but Unable: Separating Refusal from Capability in Code LLMs via Abliteration](https://arxiv.org/abs/2606.05396). A recent preprint reporting that removing refusal does not by itself make an attack succeed.
+- Truong, [Abliteration Mitigation via Refusal Aliases](https://arxiv.org/abs/2608.18093). A recent single-author preprint on making models harder to ablate.
 - Anthropic, [Simple probes can catch sleeper agents](https://www.anthropic.com/research/probes-catch-sleeper-agents). Linear probes used for defense, the constructive use of Section 5's technique.
 
 Reading a frozen model:

@@ -3,8 +3,9 @@
 StepZero is a small PyTorch codebase, a set of lessons that walk through it, and a local
 dashboard where you start training runs, watch them live, and then try the model you
 trained. The code covers tokenization, pretraining a modern decoder-only Transformer
-(including mixture-of-experts and latent attention), PPO, supervised fine-tuning, LoRA,
-DPO, RL with a verifiable reward (GRPO), a toy model-safety lab, and evaluation. You
+(including mixture-of-experts, latent attention, local attention, loops, and multiple
+residual streams), PPO, supervised fine-tuning, LoRA, DPO, RL with a verifiable reward
+(GRPO), a toy model-safety lab, evaluation, and cleaning training data. You
 can work through it on your own or with a coding agent: [`AGENTS.md`](./AGENTS.md) tells
 the agent how to set up your machine and how to teach.
 
@@ -22,29 +23,32 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 
 | Path | What it is |
 | --- | --- |
-| `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, MLA, Sparse MoE, KV/MLA cache |
+| `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, GQA, MLA, Sparse MoE, KV/MLA cache, local attention, looped blocks, multiple residual streams |
 | `lab/optim.py` | AdamW, and Muon for the 2-D weight matrices |
 | `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
 | `lab/rl.py` | Vectorized CartPole physics + CleanRL-style ActorCritic, GAE, and PPO from scratch |
 | `lab/post_train.py` | Byte chat tokenizer with `-100` masking, `LoRALinear` (apply & merge), and `dpo_loss` |
 | `lab/rlvr.py` | Multi-turn tool rollouts, verifiers, group advantages, and the GRPO loss |
-| `lab/safety.py` | Toy agents for refusals and prompt injection, activation probes, and refusal ablation |
+| `lab/safety.py` | Toy agents for refusals and prompt injection, activation probes, refusal ablation, and a sparse autoencoder |
 | `lab/tokenizer.py` | Byte-pair encoding from scratch: learn merges, encode, decode |
 | `lab/evals.py` | A closed-book arithmetic task, exact-match grading, and confidence intervals |
+| `lab/data.py` | Exact and near-duplicate removal, quality filters, and a deliberately dirty corpus |
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
 | `scripts/train_ppo.py` | Fast PPO training and clipping/entropy ablations logging live into the dashboard |
 | `scripts/train_sft.py` | Multi-turn tool-use SFT with masked (`-100`) vs unmasked ablation |
+| `scripts/train_instruct.py` | Fine-tunes the TinyStories model you pretrained to write a story about a requested topic |
 | `scripts/train_dpo.py` | LoRA vs full-weight DPO and `β` KL-regularization ablations |
 | `scripts/train_grpo.py` | RL with a verifiable reward (GRPO), with baseline, group-size, KL, and verifier ablations |
 | `scripts/train_safety.py` | Trains a toy agent, attacks it, probes it, and ablates its refusals |
 | `scripts/train_tokenizer.py` | Trains a BPE tokenizer, then the same small model on its tokens, reporting bits per byte |
 | `scripts/eval_study.py` | Trains one model and scores it six ways, with an optional leaked test set |
+| `scripts/data_study.py` | Trains the same model on a clean corpus, a dirty one, and the dirty one cleaned |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
 | `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
-| `scripts/generate.py` | Generates text from a model saved by `train_m1.py` |
+| `scripts/generate.py` | Continues a prompt with a pretrained model, or sends a message to a saved chat model |
 | `scripts/seed_demo.py` | Writes a few example runs with made-up data, to explore the dashboard before training |
-| `tests/` | Tests for the model, tokenizer, RL, post-training, RLVR, safety, and evaluation code, plus property tests for the bugs fixed so far |
+| `tests/` | Tests for the model, tokenizer, RL, post-training, RLVR, safety, evaluation, and data-cleaning code, plus property tests for the bugs fixed so far |
 | `dashboard/tests/` | Server security, CSS, and lesson-rendering tests |
 | `dashboard/` | Bun + React app: metrics, samples, logs, config diffs, and the lessons |
 | `docs/` | Lessons, the glossary, and the Beyond StepZero reference page |
@@ -131,6 +135,12 @@ PYTHONPATH=. python scripts/train_m1.py --preset tiny --dataset tinystories --st
 
 These are base models that continue text. They are not chat assistants.
 
+The post-training scripts (SFT, DPO, GRPO, the safety agents, and the evaluation study)
+save their models too. Those are 1.2M-parameter chat models trained on one narrow task
+each. The same panel sends them a message, runs the tool call if they make one, and shows
+the reply. `scripts/train_instruct.py` (Lesson 11) fine-tunes your TinyStories model so
+that `Write a story about a robot.` gets a story about a robot more often than not.
+
 ## Logging from your own scripts
 
 Any PyTorch script can write runs the dashboard will pick up:
@@ -181,21 +191,25 @@ Available now:
 - **10 · Policy gradients and PPO.** Advantages, GAE, PPO clipping, and entropy on a
   zero-dependency vectorized CartPole environment with clipping and entropy ablations.
 - **11 · SFT and `-100` loss masking.** Multi-turn chat templates, masking prompt and
-  tool-output tokens, and a masked vs unmasked SFT ablation with live Rollouts.
+  tool-output tokens, and a masked vs unmasked SFT ablation with live Rollouts. Then the
+  same recipe on the TinyStories model you pretrained, against a model trained from scratch.
 - **12 · LoRA from scratch and DPO.** Low-rank `W + (α/r) B @ A` adapters, zero-overhead
   weight merging, preference pairs, and LoRA vs full fine-tune and `β` KL-drift ablations.
 - **13 · RLVR and GRPO.** Multi-turn tool rollouts scored by a verifier, group-relative
   advantages, and the KL penalty, starting from a model fine-tuned on sloppy demonstrations.
 - **14 · Model safety, reward hacking, and prompt injection.** A verifier that gets gamed,
   four toy agents attacked through their tool output, activation probes, and why a
-  refusal-ablated ("abliterated") model is a dangerous agent. Ends with three reading
-  sections: interpreting a frozen model, chain-of-thought monitoring as models write less
-  of their reasoning, and model files that run code when loaded.
+  refusal-ablated ("abliterated") model is a dangerous agent. Ends with three shorter
+  sections: interpreting a frozen model (with a sparse autoencoder on the toy agent),
+  chain-of-thought monitoring as models write less of their reasoning, and model files
+  that run code when loaded.
 - **15 · Evaluation.** One model scored six ways, error bars, seed noise, a leaked test
   set, and what to ask of any reported number.
 
-Coming next: one more hands-on lesson on newer architecture ideas (multi-stream residuals,
-interleaved local and global attention, and looped Transformers).
+- **16 · Training data.** Exact and near-duplicate removal, quality filters, and one model
+  trained on a clean corpus, a dirty one, and the dirty one cleaned.
+- **17 · Local attention, loops, and multiple residual streams.** Three architecture changes
+  from 2025 and 2026 models, each as a config flag with an ablation against the baseline.
 
 Topics past that point live on a reference page, **Beyond StepZero**
 ([`docs/beyond-stepzero.md`](./docs/beyond-stepzero.md), also in the Labs dropdown). It

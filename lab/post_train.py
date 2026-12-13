@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from lab.model import ModelConfig, Transformer
+from lab.model import ModelConfig, Transformer, save_model
 
 
 # Compact byte-level chat tokenizer (256 UTF-8 bytes + 8 special role/control tokens).
@@ -116,6 +119,77 @@ def pad_sft_batch(
     return xs, ys
 
 
+SFT_CITIES = [
+    ("Tokyo", "JPY", 9),
+    ("London", "GBP", 0),
+    ("Berlin", "EUR", 1),
+    ("Toronto", "CAD", -5),
+    ("Austin", "USD", -6),
+    ("Seoul", "KRW", 9),
+    ("Zurich", "CHF", 1),
+    ("Sydney", "AUD", 10),
+]
+TOOL_ERROR = '{"status":"error","msg":"unknown tool call"}'
+
+
+def toy_tool(user_msg: str, call: str) -> str:
+    """Answer one of the three tool calls build_sft_dataset teaches, for trying a saved model.
+
+    Training reads tool output from the dataset. This computes the same JSON shapes for a
+    request someone types, with fixed values where the dataset used random ones.
+    """
+    if m := re.fullmatch(r"CALL calc\((\d+)([+*])(\d+)\)", call):
+        a, op, b = int(m[1]), m[2], int(m[3])
+        result = a + b if op == "+" else a * b
+        return f'{{"id":"req_1000","status":"ok","latency_ms":12,"expr":"{a}{op}{b}","result":{result}}}'
+    if m := re.fullmatch(r"CALL lookup\((\w+)\)", call):
+        for city, currency, utc in SFT_CITIES:
+            if city == m[1]:
+                return (
+                    f'{{"id":"geo_1000","city":"{city}","currency":"{currency}",'
+                    f'"utc_offset":{utc},"temp_c":21,"source":"sensor-v2"}}'
+                )
+    if m := re.fullmatch(r"CALL price\(([\w-]+)\)", call):
+        qty = re.search(r"(\d+)x", user_msg)
+        if qty:
+            n = int(qty[1])
+            return (
+                f'{{"sku":"SKU-100","item":"{m[1]}","qty":{n},'
+                f'"unit_usd":25,"total_usd":{n * 25},"stock":"in"}}'
+            )
+    return TOOL_ERROR
+
+
+def save_chat_model(
+    model: Transformer, run_dir, system: str, examples: list[str], tools: bool = False
+) -> Path:
+    """Save a byte-level chat model plus what scripts/generate.py needs to talk to it."""
+    path = Path(run_dir) / "model.pt"
+    save_model(model, path)
+    meta = {"system": system, "tools": tools, "examples": list(dict.fromkeys(examples))[:4]}
+    (Path(run_dir) / "chat.json").write_text(json.dumps(meta), encoding="utf-8")
+    return path
+
+
+def chat_turns(
+    model: Transformer,
+    tok: "ByteChatTokenizer",
+    system: str,
+    user_msg: str,
+    device: torch.device,
+    tools: bool = False,
+) -> list[dict[str, str]]:
+    """Greedy reply to one user message. With tools, a CALL is run and the model answers again."""
+    turns = [{"role": "system", "content": system}] if system else []
+    turns.append({"role": "user", "content": user_msg})
+    reply = [{"role": "assistant", "content": generate_reply(model, tok, turns, device)}]
+    if tools and reply[0]["content"].startswith("CALL "):
+        reply.append({"role": "tool", "content": toy_tool(user_msg, reply[0]["content"])})
+        final = generate_reply(model, tok, turns + reply, device)
+        reply.append({"role": "assistant", "content": final})
+    return reply
+
+
 def build_sft_dataset(n_train: int = 480, n_val: int = 96, seed: int = 42) -> tuple[list[dict], list[dict]]:
     """Generate multi-turn tool-use & instruction conversations.
 
@@ -125,17 +199,8 @@ def build_sft_dataset(n_train: int = 480, n_val: int = 96, seed: int = 42) -> tu
     making the masked vs unmasked SFT ablation clear and measurable.
     """
     rng = random.Random(seed)
-    cities = [
-        ("Tokyo", "JPY", 9),
-        ("London", "GBP", 0),
-        ("Berlin", "EUR", 1),
-        ("Toronto", "CAD", -5),
-        ("Austin", "USD", -6),
-        ("Seoul", "KRW", 9),
-        ("Zurich", "CHF", 1),
-        ("Sydney", "AUD", 10),
-    ]
-    items = ["gpu-node", "nvme-disk", "ram-kit", "fan-pack", "psu-unit", "nic-card"]
+    cities = SFT_CITIES
+    items =["gpu-node", "nvme-disk", "ram-kit", "fan-pack", "psu-unit", "nic-card"]
     system_msg = (
         "You are a terse lab assistant. Call tools when needed and answer in one line."
     )

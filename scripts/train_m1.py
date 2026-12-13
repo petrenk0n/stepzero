@@ -186,6 +186,10 @@ def main() -> None:
     p.add_argument("--aux-loss-coef", type=float, default=0.01)
     p.add_argument("--attn-type", type=str, default="gqa", choices=["gqa", "mla"])
     p.add_argument("--kv-lora-rank", type=int, default=128)
+    p.add_argument("--local-window", type=int, default=0, help="Local layers see only this many tokens (0 = all global)")
+    p.add_argument("--global-every", type=int, default=3, help="With --local-window, every Nth layer stays global")
+    p.add_argument("--n-loops", type=int, default=1, help="Run the middle blocks this many times with shared weights")
+    p.add_argument("--n-streams", type=int, default=1, help="Number of residual streams")
     p.add_argument("--optim", type=str, default="adamw", choices=["adamw", "muon"])
     p.add_argument("--lr", type=float, default=6e-4)
     p.add_argument("--muon-lr", type=float, default=0.02)
@@ -236,6 +240,10 @@ def main() -> None:
         aux_loss_coef=args.aux_loss_coef,
         attn_type=args.attn_type,
         kv_lora_rank=args.kv_lora_rank,
+        local_window=args.local_window,
+        global_every=args.global_every,
+        n_loops=args.n_loops,
+        n_streams=args.n_streams,
     )
     raw_model = Transformer(cfg).to(device)
     n_params = raw_model.num_params()
@@ -250,6 +258,7 @@ def main() -> None:
             "params_m": round(n_params / 1e6, 2),
             "active_params_m": round(n_active_params / 1e6, 2),
             "preset": args.preset,
+            "layer_applications": len(cfg.layer_schedule),
         },
         "optim": {
             "name": args.optim,
@@ -269,7 +278,15 @@ def main() -> None:
         },
     }
 
-    tags = ["milestone-2" if (cfg.n_experts > 1 or cfg.attn_type == "mla") else "milestone-1", args.preset, args.optim, args.dataset]
+    newer_arch = cfg.local_window > 0 or cfg.n_loops > 1 or cfg.n_streams > 1
+    milestone = "milestone-6" if newer_arch else "milestone-2" if (cfg.n_experts > 1 or cfg.attn_type == "mla") else "milestone-1"
+    tags = [milestone, args.preset, args.optim, args.dataset]
+    if cfg.local_window > 0:
+        tags.append(f"local-{cfg.local_window}")
+    if cfg.n_loops > 1:
+        tags.append(f"loops-{cfg.n_loops}")
+    if cfg.n_streams > 1:
+        tags.append(f"streams-{cfg.n_streams}")
     if cfg.n_experts > 1:
         tags.append(f"moe-{cfg.n_experts}e-k{cfg.top_k}")
     if cfg.attn_type == "mla":
@@ -384,6 +401,16 @@ def main() -> None:
                     metrics["aux_loss"] = round(float(raw_model.last_aux_loss.item()), 4)
                 if cfg.n_experts > 1 and raw_model.last_max_expert_load is not None:
                     metrics["expert_max_load"] = round(float(raw_model.last_max_expert_load.item()), 4)
+
+                if raw_model.loop_gate is not None:
+                    # 0 means later passes are ignored; it grows as the model starts using them
+                    metrics["loop_gate"] = round(float(raw_model.loop_gate.abs().mean().item()), 4)
+                if cfg.n_streams > 1:
+                    # Share of each stream that comes from the other streams, averaged over sublayers
+                    with torch.no_grad():
+                        mixes = [m for b in raw_model.blocks for m in (b.mix_attn, b.mix_mlp)]
+                        off_diag = [1.0 - m.weights()[2].diagonal().mean().item() for m in mixes]
+                    metrics["stream_mixing"] = round(sum(off_diag) / len(off_diag), 4)
 
                 if step % args.eval_every == 0 or step == args.steps:
                     val_loss = eval_val_loss(raw_model, val_loader, device)

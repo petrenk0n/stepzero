@@ -56,6 +56,8 @@ export interface RunDetail {
   samples: SampleEntry[];
   logs: string[];
   hasModel?: boolean;
+  /** Present when the saved model is a chat model from the post-training lessons. */
+  chat?: { tools: boolean; examples: string[] };
 }
 
 export interface GpuStatus {
@@ -95,7 +97,9 @@ export type JobKind =
   | "train_grpo"
   | "train_safety"
   | "train_tokenizer"
-  | "eval_study";
+  | "eval_study"
+  | "data_study"
+  | "train_instruct";
 export type JobStatus = "running" | "completed" | "failed" | "stopped";
 
 export interface SourceFileEntry {

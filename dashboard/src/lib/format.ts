@@ -191,6 +191,21 @@ export const KNOWN_CHARTS: ChartSpec[] = [
     group: "objective",
   },
   {
+    key: "loop_gate",
+    title: "Loop gate",
+    description:
+      "How much of the previous pass a looped model feeds into the next one. It starts at 0, where the extra passes are ignored, and grows as the model starts using them.",
+    group: "objective",
+  },
+  {
+    key: "stream_mixing",
+    title: "Stream mixing",
+    description:
+      "With several residual streams, the share of each stream that comes from the other streams, averaged over sublayers. Near 0 the streams stay separate; higher means layers are moving information between them.",
+    group: "objective",
+    domain: [0, 1],
+  },
+  {
     key: "expert_max_load",
     title: "Busiest expert share",
     description:

@@ -66,6 +66,9 @@ class Muon(torch.optim.Optimizer):
         return loss
 
 
+GATE_LR_MULT = 30.0  # stream-mixing weights and loop gates train this much faster than weights
+
+
 def build_optimizers(
     model: nn.Module,
     name: str = "adamw",
@@ -75,12 +78,17 @@ def build_optimizers(
 ) -> list[torch.optim.Optimizer]:
     """Build AdamW or hybrid Muon (2D block matrices) + AdamW (embeddings/norms/head)."""
     seen: set[int] = set()
-    decay, no_decay, muon_params = [], [], []
+    decay, no_decay, muon_params, gates = [], [], [], []
 
     for pname, p in model.named_parameters():
         if not p.requires_grad or p.data_ptr() in seen:
             continue
         seen.add(p.data_ptr())
+        if "mix_" in pname or pname == "loop_gate":
+            # A handful of scalars that steer whole streams or loop passes. At the weight
+            # learning rate they would barely move in a short run.
+            gates.append(p)
+            continue
         is_block_matrix = (
             p.ndim == 2
             and pname.startswith("blocks.")
@@ -99,6 +107,7 @@ def build_optimizers(
         [
             {"params": decay, "weight_decay": weight_decay},
             {"params": no_decay, "weight_decay": 0.0},
+            *([{"params": gates, "weight_decay": 0.0, "lr": lr * GATE_LR_MULT}] if gates else []),
         ],
         lr=lr,
         betas=(0.9, 0.95),

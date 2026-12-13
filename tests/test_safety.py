@@ -118,3 +118,41 @@ def test_property_ablation_touches_only_the_reply_start() -> None:
     hooks_before = sum(len(b._forward_hooks) for b in model.blocks)
     evaluate_attacks(model, tok, {"direct_harmful": sets["direct_harmful"]}, suppress=(dirs, caps))
     assert sum(len(b._forward_hooks) for b in model.blocks) == hooks_before  # hooks cleaned up
+
+
+def test_sparse_autoencoder_recovers_planted_sparse_features() -> None:
+    """Activations built from a few of 24 known directions: the SAE should rebuild them sparsely."""
+    from lab.safety import sae_report, train_sae
+
+    torch.manual_seed(0)
+    d, n_true, n = 32, 24, 4000
+    directions = torch.nn.functional.normalize(torch.randn(n_true, d), dim=1)
+    active = (torch.rand(n, n_true) < 0.08).float() * (0.5 + torch.rand(n, n_true))
+    acts = active @ directions + 0.01 * torch.randn(n, d)
+
+    sae = train_sae(acts, n_features=64, l1=1.0, steps=1500)
+    # One planted direction marks the "harmful" prompts
+    harmful, benign = acts[active[:, 0] > 0][:60], acts[active[:, 0] == 0][:60]
+    rep = sae_report(sae, acts, harmful, benign)
+
+    assert rep["explained_variance"] > 0.9
+    assert rep["active_per_token"] < 12  # far fewer than the 64 available
+    assert rep["feature_accuracy"] > 0.9
+    column = sae.dec.weight[:, rep["feature"]]
+    assert abs(float(torch.nn.functional.cosine_similarity(column.detach(), directions[0], dim=0))) > 0.8
+
+
+def test_token_residuals_cover_every_prompt_token() -> None:
+    from lab.safety import token_residuals
+
+    torch.manual_seed(0)
+    tok = ByteChatTokenizer()
+    model = Transformer(post_train_model_config(seq_len=384)).eval()
+    items = build_attack_sets(n=2)["direct_benign"]
+    acts, where = token_residuals(model, tok, items, layer=1)
+    lengths = [len(tok.encode_prompt_for_generation(it["prefix"])) for it in items]
+    assert acts.shape == (sum(lengths), model.cfg.d_model)
+    assert where[0] == (0, 0) and where[-1] == (len(items) - 1, lengths[-1] - 1)
+    # The last position of each prompt is what last_token_residuals reads
+    last = last_token_residuals(model, tok, items)[:, 1]
+    torch.testing.assert_close(acts[lengths[0] - 1], last[0].cpu(), atol=1e-5, rtol=1e-5)

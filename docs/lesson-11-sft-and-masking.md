@@ -1,6 +1,6 @@
 # Lesson 11: SFT and -100 loss masking
 
-**Files:** `lab/post_train.py` (`ByteChatTokenizer`, `build_sft_dataset`), `scripts/train_sft.py`
+**Files:** `lab/post_train.py` (`ByteChatTokenizer`, `build_sft_dataset`), `scripts/train_sft.py`, `scripts/train_instruct.py`
 
 A pretrained Transformer completes documents. Ask it *"What is the capital of France?"* and it might continue with *"What is the capital of Germany?"*, because that looks like a worksheet from its pretraining corpus.
 
@@ -91,7 +91,53 @@ Open both runs in **Metrics** and **Rollouts**:
 - In **Metrics**, compare `val_loss` and `pass_at_1` (exact match). Expect masked SFT to drop assistant validation loss faster and reach higher exact-match accuracy, because 100% of gradient signal goes into predicting assistant turns.
 - In **Rollouts**, inspect a logged trajectory. Masked turns are labeled **`masked -100`**, so you can see which turns carried loss.
 
-## 4. Check yourself
+Each run saves its model when it finishes. Open the run's **Rollouts** tab and use **Try your model** to send it a request. The panel offers example requests from the held-out set, runs the tool call the model writes, and shows the tool's output and the final answer. The model only knows the three request types above, so change the numbers or the city and keep the wording. Expect mistakes. After 280 steps it gets roughly half of held-out requests exactly right, and you will see it copy a digit wrong into the tool call or read the right field and still write the wrong number.
+
+## 4. Fine-tune the model you pretrained
+
+The runs above start from random weights, which keeps them fast. Real SFT starts from a pretrained model, and you have one: the TinyStories model from the README. `scripts/train_instruct.py` fine-tunes it to write a story about what you ask for.
+
+The data is built from TinyStories itself. For each story that is clearly about one of 110 topics (the word appears in the opening and at least three times), the example is a request followed by the story:
+
+```text
+Write a story about a dog.
+
+Once upon a time there was a little dog named Max...
+```
+
+The request tokens get `target = -100` and the story carries the loss, as in Section 2. Ten topics are held out and never appear in a training request: `dragon`, `cow`, `pig`, `monkey`, `robot`, `balloon`, `bunny`, `butterfly`, `lion`, `cookie`. The metric `follows_request` is the share of sampled stories that mention the topic they were asked for, measured on those ten. `follows_seen_topic` is the same thing on ten training topics.
+
+Train the TinyStories model first if you have not (`--preset tiny --dataset tinystories --steps 700`, as in the README). The first card picks up the newest saved TinyStories run. The second card runs the same fine-tuning on a model with random weights.
+
+```run
+kind: train_instruct
+name: m4-instruct-pretrained
+init: latest
+```
+
+```run
+kind: train_instruct
+name: m4-instruct-scratch
+init: scratch
+```
+
+Our results on an RTX 5090, 400 steps each:
+
+| Starting point | Validation loss | On topic, trained topics | On topic, new topics |
+| --- | --- | --- | --- |
+| Pretrained, before fine-tuning | 2.18 | 60% | 82% |
+| Pretrained, fine-tuned (two seeds) | 2.11 | 78% to 88% | 55% to 62% |
+| Random weights, fine-tuned | 2.92 | 90% | 2% |
+
+Three things to read off it:
+
+- **Pretraining is what generalizes.** The model trained from scratch learned the 110 topics it saw and almost nothing else: 90% on trained topics, 2% on new ones. It memorized which stories follow which request. The pretrained model already knew what the words mean, so the same 400 steps taught it a format it could apply to topics it had never been asked for.
+- **The "before" row is a trap.** Before fine-tuning, the model mentions the requested word 82% of the time. Read that run's first sample in **Rollouts**: the model treats the request as the start of a story and keeps talking about a dragon because the word is in its context. It is not writing a story on request. The metric counts a word, and a word can show up for the wrong reason. This is Lesson 15's point about what a score measures.
+- **Fine-tuning made the model follow the format and lose some of the topic.** After fine-tuning every sample is a story that starts properly, and on new topics the word shows up less often than before. With 30 training topics instead of 110, the new-topic rate in our runs was 25 to 38%. How far an instruction generalizes depends on how varied the training requests were.
+
+The fine-tuned run saves its model. In **Try your model**, type `Write a story about a robot.` and compare with the same prompt on the pretrained run.
+
+## 5. Check yourself
 
 1. Why do we shift `is_assistant[1:]` when building `targets` instead of using `is_assistant[:-1]`?
    <details>

@@ -78,5 +78,10 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **Chain of Thought (CoT)** — The intermediate reasoning a model writes before its answer. CoT monitoring means having a second model read it to catch a bad plan before the action.
 - **Monitorability** — How reliably a monitor can tell what a model is doing from its chain of thought. It drops when a model can do more of the task without writing anything down.
 - **Safetensors** — A file format that stores only tensors, so loading it cannot run code. Pickle-based `.bin` and `.pt` files can, unless loaded with `weights_only=True`.
+- **Near-Duplicate** — A document that is mostly the same text as another, with a footer, a date, or a few words changed. Found by comparing shared word k-grams, since a hash of the whole text no longer matches.
+- **MinHash** — A way to estimate how much two documents overlap from a small sketch of each: hash every word k-gram and keep only the smallest hash values.
+- **Local Attention** — An attention layer that only looks at the last `W` tokens. Its cost and its KV cache stop growing once the context is longer than `W`. Models interleave it with global layers that see everything.
+- **Looped Transformer** — A model that runs some of its blocks more than once with the same weights, getting more computation per token without more parameters.
+- **Residual Streams (mHC)** — Several residual streams in place of one, with learned weights for how each layer reads them, writes to them, and mixes them. mHC constrains the mixing matrix so it cannot amplify the signal.
 - **Refusal Direction** — A direction in the residual stream that separates requests a model refuses from requests it carries out. Found by subtracting average activations on the two kinds of request.
 - **Abliteration** — Removing a model's refusal direction so it stops refusing, with no retraining. The result is often distributed as an "abliterated" or "uncensored" model.

@@ -42,6 +42,10 @@ interface ParsedRunSpec {
   aux_loss_coef?: number;
   attn_type?: "gqa" | "mla";
   kv_lora_rank?: number;
+  local_window?: number;
+  global_every?: number;
+  n_loops?: number;
+  n_streams?: number;
   updates?: number;
   clip_eps?: number;
   ent_coef?: number;
@@ -57,9 +61,13 @@ interface ParsedRunSpec {
   vocab_size?: number;
   seed?: number;
   leak?: boolean;
+  corpus?: "clean" | "dirty" | "cleaned";
+  init?: string;
 }
 
 const VALID_KINDS = new Set<JobKind>([
+  "data_study",
+  "train_instruct",
   "train_tokenizer",
   "eval_study",
   "verify_model",
@@ -123,6 +131,9 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.kv_lora_rank && Number.isFinite(Number(map.kv_lora_rank))) {
     spec.kv_lora_rank = Number(map.kv_lora_rank);
   }
+  for (const key of ["local_window", "global_every", "n_loops", "n_streams"] as const) {
+    if (map[key] && Number.isFinite(Number(map[key]))) spec[key] = Number(map[key]);
+  }
   if (map.updates && Number.isFinite(Number(map.updates))) spec.updates = Number(map.updates);
   if (map.clip_eps !== undefined && Number.isFinite(Number(map.clip_eps))) {
     spec.clip_eps = Number(map.clip_eps);
@@ -161,6 +172,10 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
     spec.vocab_size = Number(map.vocab_size);
   }
   if (map.seed !== undefined && Number.isFinite(Number(map.seed))) spec.seed = Number(map.seed);
+  if (map.corpus === "clean" || map.corpus === "dirty" || map.corpus === "cleaned") {
+    spec.corpus = map.corpus;
+  }
+  if (map.init) spec.init = map.init;
   if (map.leak === "true") spec.leak = true;
   return spec;
 }
@@ -243,6 +258,14 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     parts.push(`--variant ${variant}`);
     return parts.join(" ");
   }
+  if (spec.kind === "data_study" || spec.kind === "train_instruct") {
+    const parts = [`PYTHONPATH=. python ${SCRIPT_PATHS[spec.kind]}`];
+    if (spec.name) parts.push(`--name ${spec.name}`);
+    if (spec.steps !== undefined) parts.push(`--steps ${spec.steps}`);
+    if (spec.kind === "data_study") parts.push(`--variant ${spec.corpus ?? "clean"}`);
+    else parts.push(`--init-from ${spec.init ?? "latest"}`);
+    return parts.join(" ");
+  }
   if (spec.kind === "train_tokenizer" || spec.kind === "eval_study") {
     const parts = [`PYTHONPATH=. python ${SCRIPT_PATHS[spec.kind]}`];
     if (spec.name) parts.push(`--name ${spec.name}`);
@@ -275,6 +298,12 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     parts.push("--attn-type mla");
     if (spec.kv_lora_rank !== undefined) parts.push(`--kv-lora-rank ${spec.kv_lora_rank}`);
   }
+  if (spec.local_window) {
+    parts.push(`--local-window ${spec.local_window}`);
+    if (spec.global_every !== undefined) parts.push(`--global-every ${spec.global_every}`);
+  }
+  if (spec.n_loops && spec.n_loops > 1) parts.push(`--n-loops ${spec.n_loops}`);
+  if (spec.n_streams && spec.n_streams > 1) parts.push(`--n-streams ${spec.n_streams}`);
   return parts.join(" ");
 }
 
@@ -290,6 +319,8 @@ const SCRIPT_PATHS: Record<JobKind, string> = {
   train_safety: "scripts/train_safety.py",
   train_tokenizer: "scripts/train_tokenizer.py",
   eval_study: "scripts/eval_study.py",
+  data_study: "scripts/data_study.py",
+  train_instruct: "scripts/train_instruct.py",
 };
 
 const SOURCE_CACHE = new Map<JobKind, SourceFileEntry[]>();
@@ -569,11 +600,13 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         spec.kind === "train_grpo" ||
         spec.kind === "train_safety" ||
         spec.kind === "train_tokenizer" ||
-        spec.kind === "eval_study"
+        spec.kind === "eval_study" ||
+        spec.kind === "data_study" ||
+        spec.kind === "train_instruct"
       ) {
         for (const key of [
           "name", "updates", "group_size", "beta", "lr", "verifier", "baseline",
-          "variant", "steps", "base_steps", "vocab_size", "seed", "leak",
+          "variant", "steps", "base_steps", "vocab_size", "seed", "leak", "corpus", "init",
         ] as const) {
           if (spec[key] !== undefined) payload[key] = spec[key];
         }
@@ -594,6 +627,9 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         if (spec.aux_loss_coef !== undefined) payload.aux_loss_coef = spec.aux_loss_coef;
         if (spec.attn_type !== undefined) payload.attn_type = spec.attn_type;
         if (spec.kv_lora_rank !== undefined) payload.kv_lora_rank = spec.kv_lora_rank;
+        for (const key of ["local_window", "global_every", "n_loops", "n_streams"] as const) {
+          if (spec[key] !== undefined) payload[key] = spec[key];
+        }
       }
       const created = await ctx.startJob(payload);
       setLastJobId(created.id);

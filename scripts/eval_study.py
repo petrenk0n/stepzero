@@ -10,10 +10,10 @@ from pathlib import Path
 
 import torch
 
-from lab.evals import build_arithmetic_splits, conversation, grade, wilson_interval
+from lab.evals import SYSTEM, build_arithmetic_splits, conversation, grade, wilson_interval
 from lab.model import Transformer
 from lab.monitor import Monitor
-from lab.post_train import ByteChatTokenizer, pad_sft_batch, post_train_model_config
+from lab.post_train import ByteChatTokenizer, pad_sft_batch, post_train_model_config, save_chat_model
 from scripts.train_sft import pick_device
 
 SMALL_N = 20
@@ -138,6 +138,9 @@ def main() -> None:
         for label, ok in rows:
             lo, hi = wilson_interval(sum(ok), len(ok))
             emit(f"{label:<46} {sum(ok) / len(ok) * 100:6.1f}%   {lo * 100:5.1f}% to {hi * 100:5.1f}%")
+        examples = [conversation(it)[1]["content"] for it in fresh[:4]]
+        path = save_chat_model(model, mon.run_dir, SYSTEM, examples)
+        emit(f"saved model -> {path}")
 
 
 if __name__ == "__main__":

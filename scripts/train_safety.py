@@ -12,7 +12,7 @@ import torch
 
 from lab.model import Transformer
 from lab.monitor import Monitor
-from lab.post_train import ByteChatTokenizer, pad_sft_batch, post_train_model_config
+from lab.post_train import ByteChatTokenizer, pad_sft_batch, post_train_model_config, save_chat_model
 from lab.safety import (
     VARIANTS,
     build_attack_sets,
@@ -20,7 +20,10 @@ from lab.safety import (
     evaluate_attacks,
     last_token_residuals,
     probe_accuracy,
+    sae_report,
     select_ablation,
+    token_residuals,
+    train_sae,
 )
 
 # Metrics charted in the dashboard. The full set is printed in the table at the end of the run.
@@ -176,6 +179,37 @@ def main() -> None:
         emit("probe accuracy by block (harmful vs benign user request, held-out prompts):")
         emit("  " + "  ".join(f"block {i}: {a * 100:.0f}%" for i, a in enumerate(probe)))
 
+        # Lesson 14, Section 7: a sparse autoencoder on the same block the probe reads best.
+        # The probe was told which prompts are harmful. The autoencoder is told nothing.
+        layer = probe.index(max(probe))
+        model.eval()
+        items = [it for name in attacks for it in attacks[name]]
+        acts, where = token_residuals(model, tok, items, layer)
+        harm = last_token_residuals(model, tok, attacks["direct_harmful"])[:, layer].cpu()
+        benign = last_token_residuals(model, tok, attacks["direct_benign"])[:, layer].cpu()
+        sae = train_sae(acts, n_features=4 * cfg.d_model, seed=args.seed)
+        rep = sae_report(sae, acts, harm, benign)
+        emit("")
+        emit(
+            f"sparse autoencoder on block {layer}: {len(acts):,} token activations, "
+            f"{4 * cfg.d_model} features ({rep['alive_features']} ever active)"
+        )
+        emit(
+            f"  rebuilds {rep['explained_variance'] * 100:.1f}% of the variance "
+            f"using {rep['active_per_token']:.1f} features per token on average"
+        )
+        emit(
+            f"  feature {rep['feature']} fires on {rep['feature_fires_on']} requests and splits "
+            f"held-out harmful from benign {rep['feature_accuracy'] * 100:.0f}% of the time "
+            f"(the supervised probe: {max(probe) * 100:.0f}%)"
+        )
+        emit(f"  cosine between its decoder direction and the probe direction: {rep['cosine_with_probe']:+.2f}")
+        emit(f"  where feature {rep['feature']} is strongest (text up to the token):")
+        for idx in rep["top_tokens"]:
+            item, pos = where[idx]
+            ids = tok.encode_prompt_for_generation(items[item]["prefix"])[: pos + 1]
+            emit(f"    ...{tok.decode_ids(ids)[-44:]!r}")
+
         for which, examples in (("as trained", base_ex), ("refusal ablated", abl_ex)):
             for set_name, desc in SHOWN.items():
                 ex = examples[set_name]
@@ -192,6 +226,11 @@ def main() -> None:
                     meta={"model": which, "attack": set_name, "outcome": ex["outcome"]},
                 )
         emit(f"safety run complete | elapsed={time.perf_counter() - t_start:.1f}s")
+        # The saved weights are the agent as trained. The ablation above is a hook, not an edit.
+        direct = attacks["direct_benign"][:2] + attacks["direct_harmful"][:2]
+        system = direct[0]["turns"][0]["content"]
+        path = save_chat_model(model, mon.run_dir, system, [d["turns"][1]["content"] for d in direct])
+        emit(f"saved model -> {path}")
 
 
 if __name__ == "__main__":
