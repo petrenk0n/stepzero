@@ -85,6 +85,13 @@ def main() -> None:
     p.add_argument("--beta", type=float, default=0.04, help="KL penalty toward the warm-start policy")
     p.add_argument("--no-baseline", action="store_true", help="Use raw rewards instead of group advantages")
     p.add_argument("--verifier", type=str, default="strict", choices=list(VERIFIERS))
+    p.add_argument(
+        "--sampler-precision",
+        type=str,
+        default="fp32",
+        choices=["fp32", "bf16"],
+        help="Precision of the rollout sampler's forward passes; the trainer always runs FP32",
+    )
     p.add_argument("--eval-every", type=int, default=10)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--runs-dir", type=Path, default=Path("runs"))
@@ -116,6 +123,7 @@ def main() -> None:
             "beta": args.beta,
             "group_baseline": not args.no_baseline,
             "verifier": args.verifier,
+            "sampler_precision": args.sampler_precision,
             "seed": args.seed,
         },
     }
@@ -172,11 +180,15 @@ def main() -> None:
         for update in range(1, args.updates + 1):
             tasks = rng.sample(train_data, k=args.tasks_per_update)
             with torch.no_grad():
-                groups = collect_rollouts(model, tok, tasks, args.group_size, verifier)
+                bf16 = args.sampler_precision == "bf16"
+                groups = collect_rollouts(model, tok, tasks, args.group_size, verifier, bf16=bf16)
                 flat = [r for g in groups for r in g]
                 xs, ys = pad_rollouts(flat, device)
                 old_logp = action_logprobs(model, xs, ys)
                 ref_logp = action_logprobs(ref_model, xs, ys)
+                # Sampler's log-prob minus the trainer's, for the same tokens and weights.
+                gap = torch.tensor([lp for r in flat for lp in r.sampler_logp], device=device)
+                gap -= old_logp[ys != -100]
             rewards = torch.tensor([[r.reward for r in g] for g in groups], device=device)
             adv = group_advantages(rewards, baseline=not args.no_baseline).reshape(-1)
 
@@ -199,6 +211,9 @@ def main() -> None:
                 "response_len": round(n_actions / len(flat), 2),
                 # Share of tasks where the attempts disagreed, so the group carried a signal.
                 "mixed_groups": round(float((rewards.std(dim=1) > 0).float().mean().item()), 4),
+                # Unrounded: with an FP32 sampler these sit near 1e-8.
+                "mismatch_abs": float(gap.abs().mean().item()),
+                "mismatch_kl": float(gap.mean().item()),
             }
             if update % args.eval_every == 0 or update == args.updates:
                 log_eval(update, metrics)

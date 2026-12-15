@@ -60,7 +60,7 @@ stepzero/
     train_sft.py      # Multi-turn tool-use SFT with masked (-100) vs unmasked ablation
     train_instruct.py # Fine-tunes a pretrained TinyStories model to write a story about a requested topic
     train_dpo.py      # LoRA vs full-weight DPO and beta drift ablations
-    train_grpo.py     # GRPO with a verifiable reward; baseline, group-size, KL, verifier ablations
+    train_grpo.py     # GRPO with a verifiable reward; baseline, group-size, KL, verifier, sampler-precision ablations
     train_safety.py   # Trains a toy agent, attacks it, probes it, and ablates its refusals
     train_tokenizer.py # Trains a BPE tokenizer and a small model on it; reports bits per byte
     eval_study.py     # Trains one model and scores it six ways, with an optional leaked test set
@@ -70,7 +70,7 @@ stepzero/
     test_model.py      # Dense, MoE (including top-1 router grad), MLA, RoPE, KV/MLA cache, local attention, loops, streams
     test_rl.py         # VectorCartPole truncation, GAE, eval fairness, and PPO update tests
     test_post_train.py # SFT -100 masking, LoRA zero-init/merge, and DPO math/disjoint split tests
-    test_rlvr.py       # Verifiers, group advantages, batched sampling, rollout masks, GRPO loss
+    test_rlvr.py       # Verifiers, group advantages, batched sampling, sampler log-probs, rollout masks, GRPO loss
     test_safety.py     # Safety dataset semantics, attack outcomes, probes, ablation scope, sparse autoencoder
     test_tokenizer.py  # BPE round-trips, merge order, word boundaries, unforgeable role tokens
     test_evals.py      # Wilson intervals, disjoint splits, deterministic grading

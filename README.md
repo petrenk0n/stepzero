@@ -38,7 +38,7 @@ first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects the
 | `scripts/train_sft.py` | Multi-turn tool-use SFT with masked (`-100`) vs unmasked ablation |
 | `scripts/train_instruct.py` | Fine-tunes the TinyStories model you pretrained to write a story about a requested topic |
 | `scripts/train_dpo.py` | LoRA vs full-weight DPO and `β` KL-regularization ablations |
-| `scripts/train_grpo.py` | RL with a verifiable reward (GRPO), with baseline, group-size, KL, and verifier ablations |
+| `scripts/train_grpo.py` | RL with a verifiable reward (GRPO), with baseline, group-size, KL, verifier, and sampler-precision ablations |
 | `scripts/train_safety.py` | Trains a toy agent, attacks it, probes it, and ablates its refusals |
 | `scripts/train_tokenizer.py` | Trains a BPE tokenizer, then the same small model on its tokens, reporting bits per byte |
 | `scripts/eval_study.py` | Trains one model and scores it six ways, with an optional leaked test set |
@@ -215,7 +215,9 @@ Topics past that point live on a reference page, **Beyond StepZero**
 ([`docs/beyond-stepzero.md`](./docs/beyond-stepzero.md), also in the Labs dropdown). It
 covers speculative decoding and multi-token prediction (including GLAD-MTP), comparing
 models across tokenizers in bits per byte, MoE balancing without an auxiliary loss, low-bit weights (NVFP4, MXFP8),
-multi-GPU training with DDP and FSDP, and norm-constrained optimizers (MuonH). Each topic has an interactive visual and a short reading list, with nothing to train.
+multi-GPU training with DDP and FSDP, norm-constrained optimizers (MuonH), serving many requests at once,
+and the mismatch between the engine that samples and the engine that trains. Each topic has a short
+reading list and most have an interactive visual, with nothing to train.
 
 ## Running on a remote GPU
 

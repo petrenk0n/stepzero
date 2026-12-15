@@ -30,6 +30,9 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 
 - **KV Cache** — Storing previously computed `K` and `V` tensors during autoregressive generation so each new token only computes its own `q, k, v` instead of reprocessing the whole prompt.
 - **Prefill vs Decode** — Prefill processes the input prompt in parallel (big matrix multiplies, compute-bound). Decode generates 1 token at a time (matrix-vector ops reading all weights + KV cache, memory-bandwidth-bound).
+- **Continuous Batching** — Rebuilding a server's batch at every decode step, so a finished request leaves and a waiting one joins without waiting for the longest reply.
+- **Prefix Caching** — Keeping the KV cache for a prompt prefix (a system prompt, earlier turns) and reusing it for later requests that start with the same tokens.
+- **Time to First Token (TTFT)** — How long a request waits before its first output token, set by queueing and prefill. Throughput, the other serving number, is tokens per second across all requests.
 - **Top-p (Nucleus) Sampling** — Sorting next-token probabilities and sampling only from the smallest set of tokens whose cumulative probability exceeds `p` (e.g. `0.9`), cutting off low-probability tail tokens.
 
 ## Training, optimization, and diagnostics
@@ -60,6 +63,9 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **PPO Clipping** — Clamping the policy probability ratio `r = π_new / π_old` inside `[1 − ε, 1 + ε]` so a single noisy rollout batch cannot push the policy too far and trigger collapse.
 - **Entropy Bonus** — Small positive reward for keeping policy entropy above zero during RL training, preventing premature collapse into repetitive deterministic behavior.
 - **KL Divergence** — Measures how far a new probability distribution (`π_new`) has drifted from a reference distribution (`π_old` or a frozen SFT checkpoint). Sharp spikes warn of policy instability or reward hacking.
+- **On-Policy vs Off-Policy** — On-policy RL learns from samples drawn from the current policy; off-policy RL learns from samples of a different one (an older policy, or another program's version of the same weights).
+- **Importance Sampling** — Correcting for data drawn from the wrong distribution by weighting each sample with `p_target / p_source`. The weights are usually capped (truncated) to limit variance.
+- **Training-Inference Mismatch** — The inference engine that samples rollouts and the training engine that computes gradients giving slightly different token probabilities for the same weights, which makes on-policy RL slightly off-policy.
 - **SFT (Supervised Fine-Tuning)** — Training a model on structured chat and tool-use demonstrations using next-token cross-entropy, with non-assistant tokens masked to `-100`.
 - **Chat Template** — Special role boundary tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool|>`, `<|end|>`) that format multi-turn conversations into a single token sequence so the model knows who is speaking and when to stop.
 - **LoRA (Low-Rank Adaptation)** — Parameter-efficient fine-tuning that freezes each base weight matrix `W` and trains a small low-rank update `(alpha / r) * (B @ A)` with `r << d`, then merges it back into `W` for zero inference overhead.

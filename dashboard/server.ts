@@ -657,6 +657,11 @@ function buildJobSpec(body: Record<string, unknown>): {
       }
       if (verifier !== "strict") argv.push("--verifier", verifier);
       if (body.baseline === false) argv.push("--no-baseline");
+      const precision = body.sampler_precision ?? "fp32";
+      if (precision !== "fp32" && precision !== "bf16") {
+        throw new Error(`Invalid sampler_precision: ${precision}`);
+      }
+      if (precision !== "fp32") argv.push("--sampler-precision", precision);
     } else {
       argv.push("--variant", variant);
     }

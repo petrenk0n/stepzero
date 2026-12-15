@@ -134,7 +134,45 @@ Select the runs in the sidebar and compare:
 - **No KL penalty** lets the policy drift. In our run **KL divergence** grew several times larger than the baseline's, tool-call accuracy slipped, and Pass@1 stalled near 50%.
 - **Rollouts** shows one held-out episode per evaluation, with both of the model's turns and the reward. The run saves its model, and **Try your model** on the same tab lets you send it a request and watch it call the tool.
 
-## 6. Check yourself
+## 6. When the sampler is a different program
+
+The ratio $\rho_t$ divides by $\pi_{\theta_{\text{old}}}$, the policy the tokens were sampled from. In this lesson the sampler and the trainer are the same `Transformer` in the same precision, so that holds. In production they are usually two programs: an inference engine built for speed generates the rollouts, and a training engine computes the gradients. Given the same weights they still disagree slightly on every probability, and the tokens come from a distribution that is not quite the one the loss assumes. This is the **training-inference mismatch**.
+
+You can measure it here. `sample_batch` returns the log-probability it gave each token at the moment it drew it, and `train_grpo.py` compares that with what the trainer computes for the same token:
+
+```python
+old_logp = action_logprobs(model, xs, ys)
+# Sampler's log-prob minus the trainer's, for the same tokens and weights.
+gap = torch.tensor([lp for r in flat for lp in r.sampler_logp], device=device)
+gap -= old_logp[ys != -100]
+```
+
+Two metrics come from `gap`. **Sampler-trainer gap** is its average absolute value. **Sampler-trainer KL** is its plain average, which estimates the KL divergence from the sampler's distribution to the trainer's. Zero means the rollouts are exactly on-policy.
+
+`--sampler-precision bf16` runs only the sampler's forward passes in BF16, which keeps about three significant digits. The trainer stays in FP32. That stands in for an inference engine whose arithmetic differs from the trainer's.
+
+```run
+kind: train_grpo
+name: m4-grpo-bf16-sampler
+updates: 80
+sampler_precision: bf16
+```
+
+Compare it with `m4-grpo-baseline`. Across six runs of each on an RTX 5090:
+
+| | FP32 sampler | BF16 sampler |
+| --- | --- | --- |
+| Sampler-trainer gap, averaged over a run | `5e-9` to `2e-8` | `6e-4` to `1.4e-3` |
+| Sampler-trainer KL, averaged over a run | below `1e-9` | `1.5e-5` to `6e-5` |
+| Final Pass@1 | 50% to 94% | 42% to 88% |
+
+- **The gap is real and easy to see.** Changing only the sampler's precision makes it about 100,000 times larger. With FP32 on both sides, what is left is rounding noise from batching the same sequences differently.
+- **It did not measurably change the result here.** The Pass@1 ranges overlap almost completely. The FP32 runs averaged higher (70% against 61%), and six runs cannot separate that from chance: before any RL, two runs with the same seed already started as far apart as 6% and 19%.
+- **Why it matters more at scale.** Each episode here has about 30 sampled tokens from a 1.2M-parameter model. A real rollout is thousands of tokens, and the per-token gaps add up over a sequence. The engines differ in more than precision, and a mixture-of-experts model can route the same token to different experts on each side.
+
+`train_grpo.py` already does one thing production frameworks have to choose to do: it recomputes `old_logp` with the trainer and does not reuse the sampler's numbers. That keeps $\rho_t$ at exactly 1 on the first gradient step. It does not change which tokens were sampled. **Beyond StepZero**, section 8, covers the published fixes.
+
+## 7. Check yourself
 
 1. **A silent group:** You sample 8 attempts at a task and the verifier passes all 8. What gradient does GRPO take from this task, and why?
 
@@ -170,3 +208,4 @@ Select the runs in the sidebar and compare:
 - Lambert et al., [Tulu 3](https://arxiv.org/abs/2411.15124). Where the term "reinforcement learning with verifiable rewards" comes from.
 - Schulman et al., [Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347). The clipped objective GRPO inherits.
 - Hugging Face, [GRPO Trainer](https://huggingface.co/docs/trl/main/en/grpo_trainer). A production implementation to read next to `lab/rlvr.py`.
+- Yao et al., [On the Rollout-Training Mismatch in Modern RL Systems](https://openreview.net/forum?id=xsonlP8DRV). Measures the sampler-trainer gap in a production framework and corrects for it.

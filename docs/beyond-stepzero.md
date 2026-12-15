@@ -1,6 +1,6 @@
 # Beyond StepZero: where to go next
 
-The lessons stop at one GPU and a model you can train in minutes. This page covers six topics that sit just past that line. Several come from two recent write-ups that are worth reading in full: Reflection AI's [Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2) and Thinking Machines' [Inkling 2 Mini write-up](https://thinkingmachines.ai/news/inkling-2-mini/). Each has a short explanation, a visual you can play with in the browser, and the sources to read. Nothing here trains a model.
+The lessons stop at one GPU and a model you can train in minutes. This page covers eight topics that sit just past that line. Several come from two recent write-ups that are worth reading in full: Reflection AI's [Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2) and Thinking Machines' [Inkling 2 Mini write-up](https://thinkingmachines.ai/news/inkling-2-mini/). Each has a short explanation and the sources to read, and the first six have a visual you can play with in the browser. Nothing here trains a model.
 
 ## 1. Speculative decoding and multi-token prediction
 
@@ -91,6 +91,16 @@ shard-memory
 - Rajbhandari et al., [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054). Where the sharding idea behind FSDP comes from.
 - PyTorch, [TorchTitan](https://github.com/pytorch/torchtitan). A reference codebase for large-scale LLM training.
 
+More GPUs also means longer runs, and a long run needs three things a 20-second run does not.
+
+- **Checkpoints you can resume from.** StepZero saves the final weights and nothing else, which is fine when a crash costs a minute. A run that lasts days saves a **checkpoint** every so often: the weights, the optimizer state, the step count, and where it was in the data. Leave out the optimizer state and the resumed run starts with Adam's moment estimates at zero, so the loss jumps.
+- **Data that does not fit on one disk.** `train_m1.py` tokenizes its data into a single file and reads batches from it. A corpus of terabytes is streamed from disk or the network in shards, and shuffled through a buffer because the whole set can never be shuffled at once.
+- **Restarts that need no one watching.** With enough machines, one of them failing during a run is the normal case. The launcher restarts every process from the last checkpoint, so the training script has to be written to pick up from one at any time.
+
+- PyTorch, [Saving and Loading Models](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html). The "general checkpoint" section shows what to save to resume training, and why the optimizer state is part of it.
+- PyTorch, [Fault-tolerant Distributed Training with torchrun](https://docs.pytorch.org/tutorials/beginner/ddp_series_fault_tolerance.html). Snapshots, and a training script structured so it can be restarted after a failure.
+- Hugging Face, [Stream](https://huggingface.co/docs/datasets/stream). Reading a dataset without downloading it, shuffling through a buffer, and what is lost when a streamed run resumes.
+
 ## 6. Optimizers that hold weight norms fixed
 
 Lesson 07 used Muon for the 2-D weight matrices and AdamW for everything else. **MuonH**, the optimizer Beam 2 was trained with, combines Muon's orthogonalized updates with "Hyperball" norm constraints: every 2-D weight matrix, including the MoE router, is kept at a fixed norm throughout training, and the embeddings and output head use Adam with their row norms fixed. Reflection reports that on a 5.6B-parameter comparison it removed the loss spikes and nearly all the gradient-norm spikes they saw with their previous optimizer.
@@ -101,6 +111,51 @@ The idea connects to Lesson 03. QK-Norm and RMSNorm bound activations; a norm-co
 - Keller Jordan, [Muon: An optimizer for hidden layers in neural networks](https://kellerjordan.github.io/posts/muon/).
 - Reflection AI, [Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2). Describes MuonH and its effect on training stability.
 - Loshchilov et al., [nGPT: Normalized Transformer with Representation Learning on the Hypersphere](https://arxiv.org/abs/2410.01131). A related design that keeps the whole network on a sphere.
+
+## 7. Serving many requests at once
+
+Lesson 05 generated text for one prompt with one KV cache. A server answers many people at the same time on the same GPU, and most of the engineering in an inference engine comes from that difference.
+
+- **Continuous batching.** Lesson 05 showed that decode is memory-bound: each step reads every weight to produce one token. Reading the weights once and producing a token for 32 requests costs little more than doing it for one, so a server batches. Requests arrive at different times and finish at different lengths, so the batch is rebuilt at every decode step: a finished request leaves and a waiting one joins, without anyone waiting for the longest reply in the batch.
+- **Paged KV memory.** `KVCache` in `lab/model.py` allocates room for `max_seq_len` tokens up front. With hundreds of requests of unknown length, that reserves memory most of them never use. A serving engine hands out the cache in small fixed-size blocks as each request grows, the way an operating system pages memory.
+- **Prefix caching.** Many requests start with the same tokens: a system prompt, a set of tool definitions, the earlier turns of a conversation. The engine keeps the KV cache for a prefix it has already computed and reuses it for any later request that starts the same way, so only the new tokens are prefilled.
+- **Two numbers to measure.** **Time to first token** is how long a user waits before anything appears, and it is set by queueing and prefill. **Throughput** is tokens per second summed over every request, and it is set by decode and batch size. A bigger batch raises throughput and makes each request slower, so a server is tuned for a target on both.
+
+`scripts/bench_kv_cache.py` measures prefill and decode speed for a single sequence. The serving question is how those numbers change when you raise the batch size, and none of the lessons measure that.
+
+- Yu et al., [Orca: A Distributed Serving System for Transformer-Based Generative Models](https://www.usenix.org/conference/osdi22/presentation/yu). Introduces scheduling one decode step at a time, the idea now called continuous batching.
+- Kwon et al., [Efficient Memory Management for Large Language Model Serving with PagedAttention](https://arxiv.org/abs/2309.06180). The vLLM paper: KV-cache memory handed out in pages.
+- Zheng et al., [SGLang: Efficient Execution of Structured Language Model Programs](https://arxiv.org/abs/2312.07104). Introduces RadixAttention, which reuses the KV cache across calls that share a prefix.
+- Philip Kiely, [Inference Engineering](https://www.baseten.co/inference-engineering/book/). A book from Baseten on running models in production, with chapters on hardware, software, optimization techniques, and operating a service.
+- kipply, [Transformer Inference Arithmetic](https://kipp.ly/transformer-inference-arithmetic/). The arithmetic behind why batching decode is nearly free.
+
+## 8. When the sampler and the trainer disagree
+
+Lesson 13's loss depends on a ratio of two probabilities for each sampled token:
+
+$$
+\rho_t = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}
+$$
+
+The math assumes the tokens were sampled from $\pi_{\theta_{\text{old}}}$, exactly. In StepZero that holds almost for free. `collect_rollouts` and `action_logprobs` run the same `Transformer` object in the same precision, so the only differences are rounding noise from batching the same sequences differently.
+
+At scale, rollouts are the slow part, so they are generated by an inference engine of the kind in section 7, and the gradients are computed by a separate training engine. The two hold the same weights and still disagree slightly on every probability: different attention kernels, different precision, different batch shapes, a KV cache on one side and none on the other. This is the **training-inference mismatch**. The tokens were drawn from the sampler's distribution, and the loss treats them as if they came from the trainer's. Training that was meant to be **on-policy** (learning from samples of the current policy) is slightly **off-policy** (learning from samples of a different one).
+
+A second source has nothing to do with rounding. When sampling and training run at the same time, the sampler often holds weights that are a few updates old. That is **policy lag**, and it produces the same kind of error.
+
+There are three published responses, and they do not agree on which matters most.
+
+- **Correct for it.** Have the sampler report the probability it actually used for each token, and weight each token's loss by the trainer's probability divided by the sampler's. This is **importance sampling**, the standard correction for data from a different distribution. The weights are capped so one badly mismatched token cannot dominate an update.
+- **Remove it.** Make the two engines compute the same numbers, bit for bit. The Miles framework reports reaching exactly zero KL divergence between its sampler and its trainer by using the same attention and matrix kernels on both sides, kernels whose output does not depend on batch size, and matched numeric operations. The post gives the method and does not say what it costs in speed.
+- **Train so that it stays small.** Zhang et al. argue the mismatch is not a fixed amount of rounding error. It grows together with gradient noise as training goes on, and lowering the learning rate at the right time keeps it in a safe range.
+
+Lesson 13, section 6, measures this on a StepZero model. With both sides in FP32 the sampler and the trainer agree to rounding error. Run the sampler alone in BF16 and the gap per token grows about 100,000 times, which is still too small to change the result on a model that size.
+
+- Yao et al., [On the Rollout-Training Mismatch in Modern RL Systems](https://openreview.net/forum?id=xsonlP8DRV). Shows that two engines with the same weights give different token probabilities, and proposes truncated importance sampling. The authors' earlier write-up is [Your Efficient RL Framework Secretly Brings You Off-Policy RL Training](https://fengyao.notion.site/off-policy-rl).
+- Zheng et al., [Stabilizing Reinforcement Learning with LLMs: Formulation and Practices](https://arxiv.org/abs/2512.01374). Argues the token-level objective is only valid when both the engine discrepancy and policy staleness are small, with experiments on a 30B MoE model.
+- RadixArk, [Introducing Miles](https://www.lmsys.org/blog/2025-11-19-miles). The "True On-Policy" section describes the zero-KL setup.
+- Zhang et al., [Beyond Precision: Training-Inference Mismatch is an Optimization Problem and Simple LR Scheduling Fixes It](https://arxiv.org/abs/2602.01826). The case that scheduling, not numerics, is the fix.
+- Li et al., [On the Origin and Evolution of Training-Inference Mismatch in LLM Reinforcement Learning](https://arxiv.org/abs/2610.40945). Separates each token's error into numerical discrepancy and policy lag.
 
 ## Courses and codebases
 

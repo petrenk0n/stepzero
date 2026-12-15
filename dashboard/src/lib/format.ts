@@ -1,4 +1,23 @@
-import type { MetricPoint } from "./types";
+import type { MetricPoint, RunSummary } from "./types";
+
+/**
+ * Runs to select when the dashboard loads: the ones selected last time that still exist,
+ * or else the first two pretraining runs listed (the first two of any kind if there are
+ * fewer than two).
+ */
+export function initialSelection(runs: RunSummary[], saved: string | null): string[] {
+  const ids = new Set(runs.map((r) => r.meta.id));
+  let kept: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(saved ?? "[]");
+    if (Array.isArray(parsed)) kept = parsed.filter((id) => ids.has(id));
+  } catch {
+    // Unreadable saved selection: fall through to the default.
+  }
+  if (kept.length > 0) return kept;
+  const pretrain = runs.filter((r) => r.meta.type === "pretrain");
+  return (pretrain.length >= 2 ? pretrain : runs).slice(0, 2).map((r) => r.meta.id);
+}
 
 // Theme-aware run colors, defined in index.css.
 export const RUN_PALETTE = [
@@ -301,6 +320,20 @@ export const KNOWN_CHARTS: ChartSpec[] = [
       "Share of tasks whose sampled attempts got different rewards. A group where every attempt scored the same gives GRPO nothing to learn from.",
     group: "rl",
     domain: [0, 1],
+  },
+  {
+    key: "mismatch_abs",
+    title: "Sampler-trainer gap",
+    description:
+      "Average absolute difference, per sampled token, between the log-probability the rollout sampler used and the one the trainer computes for the same token with the same weights.",
+    group: "rl",
+  },
+  {
+    key: "mismatch_kl",
+    title: "Sampler-trainer KL",
+    description:
+      "Estimated KL divergence from the sampler's distribution to the trainer's, per token. Zero means the rollouts are exactly on-policy; it is an estimate from samples, so it can dip below zero.",
+    group: "rl",
   },
   {
     key: "verifier_reward_eval",

@@ -154,7 +154,7 @@ def greedy_replies(
 
             hooks.append(block.register_forward_hook(cap_direction))
     try:
-        replies = sample_batch(model, prompts, 22, 0.0)
+        replies, _ = sample_batch(model, prompts, 22, 0.0)
     finally:
         for h in hooks:
             h.remove()

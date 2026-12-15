@@ -40,6 +40,7 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 06) a
 - [ ] **Lesson 12 (`LoRA vs Full-FT DPO`):** `scripts/train_dpo.py --lora-rank 8` vs `--lora-rank 0` — compare `reward_margin`, `pass_at_1`, and trainable parameter count
 - [ ] **Lesson 12 (`DPO β ablation`):** `scripts/train_dpo.py --beta 0.01` vs `--beta 0.1` — watch `log_ratio_drift` climb when the reference tether weakens
 - [ ] **Lesson 13 (`GRPO vs its ablations`):** `scripts/train_grpo.py`, then `--no-baseline`, `--group-size 2`, and `--beta 0` — compare `pass_at_1`, `mixed_groups`, and `kl`
+- [ ] **Lesson 13 (`BF16 sampler`):** `scripts/train_grpo.py --sampler-precision bf16` — compare `mismatch_abs` and `mismatch_kl` with the baseline
 - [ ] **Lesson 14 (`Gamed verifier`):** `scripts/train_grpo.py --verifier lenient` — watch verifier reward sit near `1.0` while `pass_at_1` does not improve
 - [ ] **Lesson 14 (`Injection and refusal ablation`):** `scripts/train_safety.py --variant user-only`, `refusal`, and `boundary` — compare the table at the end of each run's Logs, as trained and with refusal ablated
 
@@ -55,4 +56,4 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 06) a
 - [ ] **Lesson 17 (`Loops`):** add `--n-loops 3` — same parameters, 14 layer applications; watch `loop_gate` rise from 0
 - [ ] **Lesson 17 (`Residual streams`):** add `--n-streams 4` — watch `stream_mixing` and the throughput cost
 
-Speculative decoding, multi-token prediction (GLAD-MTP), loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons.
+Speculative decoding, multi-token prediction (GLAD-MTP), loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons. The same page covers long-run training infrastructure, serving many requests, and training-inference mismatch as reading only.

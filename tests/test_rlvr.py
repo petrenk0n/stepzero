@@ -84,11 +84,35 @@ def test_property_sample_batch_ignores_right_padding(setup) -> None:
     model, tok, data = setup
     prompts = [tok.encode_prompt_for_generation(ex["turns"][:2]) for ex in data[:6]]
     assert len({len(p) for p in prompts}) > 1
-    together = sample_batch(model, prompts, max_new=10, temperature=0.0)
-    for p, out in zip(prompts, together):
-        alone = sample_batch(model, [p], max_new=10, temperature=0.0)[0]
+    together, logps = sample_batch(model, prompts, max_new=10, temperature=0.0)
+    for p, out, lp in zip(prompts, together, logps):
+        alone = sample_batch(model, [p], max_new=10, temperature=0.0)[0][0]
         assert out == alone
         assert len(out) <= 10 and END_ID not in out[:-1]
+        assert len(lp) == len(out) and all(v <= 0 for v in lp)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_property_sampler_logprobs_match_the_trainer(setup, seed: int) -> None:
+    """With the same weights and precision, the sampler and the trainer agree on every token.
+
+    A BF16 sampler picks from slightly different probabilities: a real gap, but a small one.
+    """
+    model, tok, data = setup
+    gaps = {}
+    for bf16 in (False, True):
+        torch.manual_seed(seed)
+        groups = collect_rollouts(model, tok, data[:3], 4, verify_strict, bf16=bf16)
+        flat = [r for g in groups for r in g]
+        xs, ys = pad_rollouts(flat, torch.device("cpu"))
+        for r in flat:
+            assert len(r.sampler_logp) == sum(r.action_mask)
+        with torch.no_grad():
+            trainer = action_logprobs(model, xs, ys)[ys != -100]
+        sampler = torch.tensor([lp for r in flat for lp in r.sampler_logp])
+        gaps[bf16] = float((sampler - trainer).abs().max())
+    assert gaps[False] < 1e-4
+    assert gaps[False] < gaps[True] < 0.5
 
 
 def test_rollout_masks_cover_exactly_the_sampled_tokens(setup) -> None:

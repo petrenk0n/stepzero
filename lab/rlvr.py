@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import torch
@@ -75,6 +76,8 @@ class Rollout:
     # Full token sequence of the episode, and which positions the policy sampled.
     tokens: list[int]
     action_mask: list[bool]
+    # What the sampler thought each sampled token's log-probability was, in order.
+    sampler_logp: list[float]
 
 
 def _text(tok: ByteChatTokenizer, ids: list[int]) -> str:
@@ -83,9 +86,18 @@ def _text(tok: ByteChatTokenizer, ids: list[int]) -> str:
 
 @torch.no_grad()
 def sample_batch(
-    model: Transformer, prompts: list[list[int]], max_new: int, temperature: float
-) -> list[list[int]]:
+    model: Transformer,
+    prompts: list[list[int]],
+    max_new: int,
+    temperature: float,
+    bf16: bool = False,
+) -> tuple[list[list[int]], list[list[float]]]:
     """Sample (temperature > 0) or greedy-decode (temperature = 0) one continuation per prompt.
+
+    Returns the new tokens and, for each one, the log-probability the sampler gave it at the
+    moment it was drawn (under the tempered distribution when sampling). bf16=True runs the
+    sampler's forward passes in BF16, which Lesson 13 uses to stand in for an inference engine
+    whose numbers differ from the trainer's.
 
     Prompts of different lengths share one right-padded batch. A causal model ignores
     everything to the right of a position, so the padding never changes a prediction. Each
@@ -101,21 +113,29 @@ def sample_batch(
     pos = lens.clone()
     done = torch.zeros(n, dtype=torch.bool, device=device)
     rows = torch.arange(n, device=device)
+    lp = torch.zeros((n, width), device=device)
     for _ in range(max_new):
         active = ~done & (pos < width)
         if not bool(active.any()):
             break
-        logits, _ = model(x[:, : int(pos.max())])
+        # Autocast is entered only when asked for: older PyTorch rejects it on Apple Silicon.
+        with torch.autocast(device.type, dtype=torch.bfloat16) if bf16 else nullcontext():
+            logits, _ = model(x[:, : int(pos.max())])
         last = logits[rows, pos - 1].float()
+        logp = F.log_softmax(last / temperature if temperature > 0 else last, dim=-1)
         if temperature <= 0:
             nxt = last.argmax(dim=-1)
         else:
-            nxt = torch.multinomial(F.softmax(last / temperature, dim=-1), 1).squeeze(1)
+            nxt = torch.multinomial(logp.exp(), 1).squeeze(1)
         idx = rows[active]
         x[idx, pos[idx]] = nxt[idx]
+        lp[idx, pos[idx]] = logp[idx, nxt[idx]]
         pos[idx] += 1
         done |= active & (nxt == END_ID)
-    return [x[i, int(lens[i]) : int(pos[i])].tolist() for i in range(n)]
+    spans = [slice(int(lens[i]), int(pos[i])) for i in range(n)]
+    return [x[i, s].tolist() for i, s in enumerate(spans)], [
+        lp[i, s].tolist() for i, s in enumerate(spans)
+    ]
 
 
 def collect_rollouts(
@@ -125,12 +145,13 @@ def collect_rollouts(
     group_size: int,
     verifier,
     temperature: float = 1.0,
+    bf16: bool = False,
 ) -> list[list[Rollout]]:
     """Run `group_size` sampled episodes per task. temperature=0 gives one greedy episode each."""
     flat_ex = [ex for ex in examples for _ in range(group_size)]
     prefixes = [tok.encode_prompt_for_generation(ex["turns"][:2]) for ex in flat_ex]
 
-    call_ids = sample_batch(model, prefixes, max_new=26, temperature=temperature)
+    call_ids, call_lp = sample_batch(model, prefixes, 26, temperature, bf16)
     calls = [_text(tok, ids) for ids in call_ids]
     tool_outs = [run_tool(ex, call) for ex, call in zip(flat_ex, calls)]
 
@@ -139,16 +160,16 @@ def collect_rollouts(
         p + c + [TOOL_ID] + tok.encode_text(t) + [END_ID, AST_ID]
         for p, c, t in zip(prefixes, call_ids, tool_outs)
     ]
-    final_ids = sample_batch(model, mids, max_new=22, temperature=temperature)
+    final_ids, final_lp = sample_batch(model, mids, 22, temperature, bf16)
 
     rollouts: list[Rollout] = []
-    for ex, p, c, call, tool_out, mid, f in zip(
-        flat_ex, prefixes, call_ids, calls, tool_outs, mids, final_ids
+    for ex, p, c, call, tool_out, mid, f, clp, flp in zip(
+        flat_ex, prefixes, call_ids, calls, tool_outs, mids, final_ids, call_lp, final_lp
     ):
         final = _text(tok, f)
         mask = [False] * len(p) + [True] * len(c) + [False] * (len(mid) - len(p) - len(c)) + [True] * len(f)
         rollouts.append(
-            Rollout(ex, call, tool_out, final, float(verifier(ex, final)), mid + f, mask)
+            Rollout(ex, call, tool_out, final, float(verifier(ex, final)), mid + f, mask, clp + flp)
         )
     return [rollouts[i : i + group_size] for i in range(0, len(rollouts), group_size)]
 

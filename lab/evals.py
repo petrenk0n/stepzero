@@ -82,7 +82,7 @@ def grade(
         )
         for it in items
     ]
-    outs = sample_batch(model, prompts * attempts, max_new=16, temperature=temperature)
+    outs, _ = sample_batch(model, prompts * attempts, max_new=16, temperature=temperature)
     texts = [tok.decode_ids(o).strip() for o in outs]
     n = len(items)
     passed = [

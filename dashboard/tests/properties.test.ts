@@ -8,6 +8,8 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { initialSelection } from "../src/lib/format";
+import type { RunSummary } from "../src/lib/types";
 
 const DASHBOARD_DIR = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(DASHBOARD_DIR, "..");
@@ -135,6 +137,9 @@ describe("dashboard server security properties", () => {
       { kind: "train_grpo", lr: 5 },
       { kind: "train_grpo", verifier: "none" },
       { kind: "train_grpo", verifier: "strict; rm -rf /" },
+      { kind: "train_grpo", sampler_precision: "fp16" },
+      { kind: "train_grpo", sampler_precision: "bf16 --runs-dir /tmp" },
+      { kind: "train_grpo", sampler_precision: 16 },
       { kind: "train_grpo", name: "../escape" },
       { kind: "train_grpo", name: "--runs-dir=/tmp" },
       { kind: "train_safety", variant: "jailbreak" },
@@ -355,5 +360,26 @@ describe("lesson rendering & docs hygiene properties", () => {
     // Regression guard: stripMd must strip [`*~] only, never _
     expect(docsViewer).toContain("replace(/[`*~]/g");
     expect(docsViewer).not.toContain("replace(/[`*_~]/g");
+  });
+});
+
+// 4. Run selection survives a reload
+describe("run selection properties", () => {
+  const run = (id: string, type: string) => ({ meta: { id, type } }) as unknown as RunSummary;
+  const runs = [run("a", "rlvr"), run("b", "pretrain"), run("c", "pretrain"), run("d", "sft")];
+
+  test("a saved selection is restored in order, minus runs that no longer exist", () => {
+    for (const saved of [["a"], ["d", "a"], ["c", "b", "a", "d"], ["gone", "d"], ["a", "gone"]]) {
+      const expected = saved.filter((id) => id !== "gone");
+      expect(initialSelection(runs, JSON.stringify(saved))).toEqual(expected);
+    }
+  });
+
+  test("with nothing usable saved, the default is two pretraining runs, else any two", () => {
+    for (const saved of [null, "[]", '["gone"]', "not json", '{"a":1}', "7"]) {
+      expect(initialSelection(runs, saved)).toEqual(["b", "c"]);
+      expect(initialSelection(runs.slice(0, 2), saved)).toEqual(["a", "b"]);
+      expect(initialSelection([], saved)).toEqual([]);
+    }
   });
 });

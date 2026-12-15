@@ -56,6 +56,7 @@ interface ParsedRunSpec {
   group_size?: number;
   verifier?: "strict" | "lenient";
   baseline?: boolean;
+  sampler_precision?: "fp32" | "bf16";
   variant?: "naive" | "user-only" | "refusal" | "boundary";
   base_steps?: number;
   vocab_size?: number;
@@ -157,6 +158,9 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   }
   if (map.verifier === "strict" || map.verifier === "lenient") spec.verifier = map.verifier;
   if (map.baseline === "false") spec.baseline = false;
+  if (map.sampler_precision === "fp32" || map.sampler_precision === "bf16") {
+    spec.sampler_precision = map.sampler_precision;
+  }
   if (
     map.variant === "naive" ||
     map.variant === "user-only" ||
@@ -245,6 +249,7 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
     if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
     if (spec.verifier && spec.verifier !== "strict") parts.push(`--verifier ${spec.verifier}`);
     if (spec.baseline === false) parts.push("--no-baseline");
+    if (spec.sampler_precision === "bf16") parts.push("--sampler-precision bf16");
     return parts.join(" ");
   }
   if (spec.kind === "train_safety") {
@@ -605,7 +610,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         spec.kind === "train_instruct"
       ) {
         for (const key of [
-          "name", "updates", "group_size", "beta", "lr", "verifier", "baseline",
+          "name", "updates", "group_size", "beta", "lr", "verifier", "baseline", "sampler_precision",
           "variant", "steps", "base_steps", "vocab_size", "seed", "leak", "corpus", "init",
         ] as const) {
           if (spec[key] !== undefined) payload[key] = spec[key];

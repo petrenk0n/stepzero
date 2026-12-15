@@ -16,6 +16,7 @@ import {
   formatCompact,
   formatMetric,
   GROUP_LABELS,
+  initialSelection,
   KNOWN_CHARTS,
   type MetricGroup,
   RUN_PALETTE,
@@ -123,14 +124,14 @@ export function App() {
 
     if (!initializedRef.current && payload.runs.length > 0) {
       initializedRef.current = true;
-      const pretrainRuns = payload.runs.filter((r) => r.meta.type === "pretrain");
-      const initial =
-        pretrainRuns.length >= 2
-          ? pretrainRuns.slice(0, 2).map((r) => r.meta.id)
-          : payload.runs.slice(0, 2).map((r) => r.meta.id);
-      setSelectedIds(initial);
+      setSelectedIds(initialSelection(payload.runs, localStorage.getItem("stepzero-runs")));
     }
   }, []);
+
+  useEffect(() => {
+    // Not before the first load, or the empty starting state would overwrite the saved one.
+    if (initializedRef.current) localStorage.setItem("stepzero-runs", JSON.stringify(selectedIds));
+  }, [selectedIds]);
 
   useEffect(() => {
     fetchRuns();
