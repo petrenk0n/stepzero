@@ -10,31 +10,19 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from lab.model import ModelConfig, Transformer
+from lab.model import ModelConfig, Transformer, pick_device
 from lab.monitor import Monitor
+from lab.optim import warmup_cosine
 from lab.tokenizer import BPETokenizer, train_bpe
-from scripts.train_m1 import autocast_ctx, pick_device, prepare_token_shard
+from scripts.train_m1 import autocast_ctx, prepare_token_shard
 
 PROMPT = "Once upon a time"
 
 
-def load_text(data_dir: Path, train_tokens: int, val_tokens: int) -> tuple[str, str]:
-    """TinyStories as plain text, recovered from the GPT-2 token shard Lesson 00 downloads."""
-    import tiktoken
-
-    train_bin, val_bin = prepare_token_shard(data_dir, "tinystories", 15_000_000)
-    enc = tiktoken.get_encoding("gpt2")
-    train = np.memmap(train_bin, dtype=np.uint16, mode="r")[:train_tokens]
-    val = np.memmap(val_bin, dtype=np.uint16, mode="r")[:val_tokens]
-    # The shard marks story boundaries with GPT-2's end-of-text token. Decoded, that is the
-    # 13 characters "<|endoftext|>", which BPE would happily merge into tokens. Use a blank line.
-    return tuple(
-        enc.decode(ids.tolist()).replace("<|endoftext|>", "\n\n") for ids in (train, val)
-    )
-
-
 def main() -> None:
-    p = argparse.ArgumentParser(description="StepZero Lesson 02: tokenizers compared in bits per byte")
+    p = argparse.ArgumentParser(
+        description="StepZero Lesson 02: tokenizers compared in bits per byte"
+    )
     p.add_argument("--name", type=str, default=None)
     p.add_argument("--vocab-size", type=int, default=1024, help="256 means raw bytes, no merges")
     p.add_argument("--steps", type=int, default=600)
@@ -51,7 +39,20 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     device = pick_device()
-    train_text, val_text = load_text(args.data_dir, train_tokens=6_000_000, val_tokens=250_000)
+
+    # TinyStories as plain text, recovered from the GPT-2 token shard Lesson 00 downloads.
+    # The shard marks story boundaries with GPT-2's end-of-text token. Decoded, that is the
+    # 13 characters "<|endoftext|>", which BPE would happily merge into tokens. Use a blank line.
+    import tiktoken
+
+    enc = tiktoken.get_encoding("gpt2")
+    bins = prepare_token_shard(args.data_dir, "tinystories", 15_000_000)
+    train_text, val_text = (
+        enc.decode(np.memmap(path, dtype=np.uint16, mode="r")[:n].tolist()).replace(
+            "<|endoftext|>", "\n\n"
+        )
+        for path, n in zip(bins, (6_000_000, 250_000))
+    )
 
     t0 = time.perf_counter()
     merges = train_bpe(train_text[:2_000_000], args.vocab_size)
@@ -71,12 +72,16 @@ def main() -> None:
         d_ff=704,
     )
     model = Transformer(cfg).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1
+    )
     emb_params = cfg.vocab_size * cfg.d_model
 
     # The same validation windows every time, so curves from different steps are comparable.
     n_val = min(32, (len(val_ids) - 1) // args.seq_len)
-    val_x = torch.stack([val_ids[i * args.seq_len : (i + 1) * args.seq_len] for i in range(n_val)]).long()
+    val_x = torch.stack(
+        [val_ids[i * args.seq_len : (i + 1) * args.seq_len] for i in range(n_val)]
+    ).long()
     val_y = torch.stack(
         [val_ids[i * args.seq_len + 1 : (i + 1) * args.seq_len + 1] for i in range(n_val)]
     ).long()
@@ -96,7 +101,12 @@ def main() -> None:
             "d_model": cfg.d_model,
             "seq_len": cfg.seq_len,
         },
-        "train": {"steps": args.steps, "batch_size": args.batch_size, "lr": args.lr, "seed": args.seed},
+        "train": {
+            "steps": args.steps,
+            "batch_size": args.batch_size,
+            "lr": args.lr,
+            "seed": args.seed,
+        },
     }
 
     with Monitor(
@@ -106,10 +116,7 @@ def main() -> None:
         tags=["milestone-1", "tokenizer", f"vocab-{tok.vocab_size}"],
         run_type="pretrain",
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
+        emit = mon.log_text
         emit(
             f"device={device.type} | vocab={tok.vocab_size} ({len(merges)} merges, learned in "
             f"{bpe_seconds:.1f}s) | {bytes_per_token:.2f} bytes/token "
@@ -132,12 +139,11 @@ def main() -> None:
         t_start = time.perf_counter()
 
         for step in range(1, args.steps + 1):
-            warmup = max(1, args.steps // 20)
-            progress = (step - warmup) / max(1, args.steps - warmup)
-            lr = args.lr * (step / warmup if step <= warmup else 0.1 + 0.45 * (1 + math.cos(math.pi * progress)))
+            lr = args.lr * warmup_cosine(step, args.steps, warmup_div=20)
             optimizer.param_groups[0]["lr"] = lr
 
-            starts = torch.randint(0, len(train_ids) - args.seq_len - 1, (args.batch_size,), device=device)
+            last = len(train_ids) - args.seq_len - 1
+            starts = torch.randint(0, last, (args.batch_size,), device=device)
             idx = starts[:, None] + offsets
             x, y = train_ids[idx].long(), train_ids[idx + 1].long()
 
@@ -158,7 +164,9 @@ def main() -> None:
                 model.eval()
                 with torch.no_grad(), autocast_ctx(device):
                     _, val_loss = model(val_x, targets=val_y)
-                    gen = model.generate(prompt_ids, max_new_tokens=sample_tokens, temperature=0.8, top_p=0.9)
+                    gen = model.generate(
+                        prompt_ids, max_new_tokens=sample_tokens, temperature=0.8, top_p=0.9
+                    )
                 model.train()
                 val_loss = float(val_loss.item())
                 bpb = val_loss / (math.log(2) * bytes_per_token)
@@ -182,7 +190,8 @@ def main() -> None:
 
         elapsed = time.perf_counter() - t_start
         emit(
-            f"done in {elapsed:.1f}s | read {total_tokens * bytes_per_token / 1e6:.1f}M bytes of text "
+            f"done in {elapsed:.1f}s "
+            f"| read {total_tokens * bytes_per_token / 1e6:.1f}M bytes of text "
             f"| final {bpb:.3f} bits/byte at {val_loss:.3f} nats/token"
         )
 

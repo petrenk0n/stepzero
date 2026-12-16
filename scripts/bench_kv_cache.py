@@ -7,8 +7,8 @@ import time
 
 import torch
 
-from lab.model import ModelConfig, Transformer
-from scripts.train_m1 import PRESETS, autocast_ctx, pick_device
+from lab.model import ModelConfig, Transformer, device_name, pick_device
+from scripts.train_m1 import PRESETS, autocast_ctx
 
 
 def sync(device: torch.device) -> None:
@@ -18,17 +18,6 @@ def sync(device: torch.device) -> None:
         torch.mps.synchronize()
 
 
-@torch.inference_mode()
-def generate_uncached(model: Transformer, prompt_ids: torch.Tensor, max_new_tokens: int) -> torch.Tensor:
-    """Naive greedy decoding without KV cache: recomputes all past tokens every step."""
-    ids = prompt_ids
-    for _ in range(max_new_tokens):
-        logits, _ = model(ids)
-        next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)
-        ids = torch.cat([ids, next_id], dim=1)
-    return ids
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark KVCache speedup and prefill vs decode")
     parser.add_argument("--preset", type=str, default="small", choices=list(PRESETS.keys()))
@@ -36,15 +25,8 @@ def main() -> None:
     parser.add_argument("--gen-tokens", type=int, default=96)
     args = parser.parse_args()
 
-    p = PRESETS[args.preset]
-    cfg = ModelConfig(
-        seq_len=p["seq_len"],
-        n_layers=p["n_layers"],
-        d_model=p["d_model"],
-        n_heads=p["n_heads"],
-        n_kv_heads=p["n_kv_heads"],
-        d_ff=p["d_ff"],
-    )
+    preset = PRESETS[args.preset]
+    cfg = ModelConfig(**{k: v for k, v in preset.items() if k not in ("batch_size", "grad_accum")})
     device = pick_device()
     torch.manual_seed(42)
     model = Transformer(cfg).to(device).eval()
@@ -74,28 +56,33 @@ def main() -> None:
 
     # 3. Uncached greedy generation (recomputes full prefix every token)
     t0 = time.perf_counter()
-    with autocast_ctx(device):
-        out_naive = generate_uncached(model, prompt, args.gen_tokens)
+    out_naive = prompt
+    with torch.inference_mode(), autocast_ctx(device):
+        for _ in range(args.gen_tokens):
+            logits, _ = model(out_naive)
+            next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)
+            out_naive = torch.cat([out_naive, next_id], dim=1)
     sync(device)
     naive_ms = (time.perf_counter() - t0) * 1000.0
     naive_tok_s = args.gen_tokens / (naive_ms / 1000.0)
 
     exact_match = bool(torch.equal(out_cached, out_naive))
-    kv_bytes = 2 * cfg.n_layers * 1 * cfg.n_kv_heads * (args.prompt_len + args.gen_tokens) * cfg.head_dim * 2
-    device_label = (
-        torch.cuda.get_device_name(0)
-        if device.type == "cuda"
-        else ("Apple Silicon (MPS)" if device.type == "mps" else "CPU")
-    )
+    seq = args.prompt_len + args.gen_tokens
+    kv_bytes = 2 * cfg.n_layers * 1 * cfg.n_kv_heads * seq * cfg.head_dim * 2
 
-    print(f"Device:         {device_label} ({device.type})")
-    print(f"Preset:         {args.preset} ({model.num_params() / 1e6:.2f}M params, {cfg.n_heads}Q/{cfg.n_kv_heads}KV)")
-    print(f"Workload:       prompt={args.prompt_len} tok -> generate {args.gen_tokens} tok (greedy)")
+    print(f"Device:         {device_name(device)} ({device.type})")
+    print(
+        f"Preset:         {args.preset} ({model.num_params() / 1e6:.2f}M params, "
+        f"{cfg.n_heads}Q/{cfg.n_kv_heads}KV)"
+    )
+    print(
+        f"Workload:       prompt={args.prompt_len} tok -> generate {args.gen_tokens} tok (greedy)"
+    )
     print(f"Prefill:        {prefill_ms:.1f} ms ({prefill_tok_s:,.0f} tok/s — compute-bound)")
     print(f"With KVCache:   {cached_ms:.1f} ms total ({decode_tok_s:,.0f} decode tok/s)")
     print(f"No KVCache:     {naive_ms:.1f} ms total ({naive_tok_s:,.0f} decode tok/s)")
-    print(f"Speedup:        {naive_ms / max(1e-6, cached_ms):.2f}x faster with KVCache")
-    print(f"KV cache size:  {kv_bytes / 1e6:.2f} MB (BF16, batch=1, seq={args.prompt_len + args.gen_tokens})")
+    print(f"Speedup:        {naive_ms / cached_ms:.2f}x faster with KVCache")
+    print(f"KV cache size:  {kv_bytes / 1e6:.2f} MB (BF16, batch=1, seq={seq})")
     print(f"Exact match:    {'PASS (identical token IDs)' if exact_match else 'FAIL (mismatch!)'}")
 
 

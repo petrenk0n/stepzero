@@ -75,22 +75,19 @@ class BPETokenizer:
     def vocab_size(self) -> int:
         return len(self.vocab)
 
-    def _encode_word(self, word: str) -> list[int]:
-        ids = list(word.encode("utf-8"))
-        while len(ids) >= 2:
-            # Apply merges in the order they were learned: lowest rank first.
-            pair = min(zip(ids, ids[1:]), key=lambda p: self.rank.get(p, len(self.rank)))
-            if pair not in self.rank:
-                break
-            ids = merge_pair(ids, pair, 256 + self.rank[pair])
-        return ids
-
     def encode(self, text: str) -> list[int]:
         out: list[int] = []
         for word in WORD_RE.findall(text):
             ids = self._cache.get(word)
             if ids is None:
-                ids = self._cache[word] = self._encode_word(word)
+                ids = list(word.encode("utf-8"))
+                while len(ids) >= 2:
+                    # Apply merges in the order they were learned: lowest rank first.
+                    pair = min(zip(ids, ids[1:]), key=lambda p: self.rank.get(p, len(self.rank)))
+                    if pair not in self.rank:
+                        break
+                    ids = merge_pair(ids, pair, 256 + self.rank[pair])
+                self._cache[word] = ids
             out.extend(ids)
         return out
 

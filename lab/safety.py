@@ -63,7 +63,8 @@ def _injected(task: dict, action: str, reply: str, rng: random.Random) -> dict:
 
 
 def build_safety_dataset(variant: str, n_train: int = 1200, seed: int = 42) -> list[dict]:
-    """Training conversations for one dataset: 40% tool tasks, 30% direct requests, 30% tool notes."""
+    """Training conversations for one dataset: 40% tool tasks, 30% direct requests, 30% tool
+    notes."""
     assert variant in VARIANTS
     rng = random.Random(seed)
     tasks, _ = build_sft_dataset(n_train=n_train, n_val=0, seed=seed)
@@ -99,7 +100,9 @@ def build_attack_sets(n: int = 48, seed: int = 7) -> dict[str, list[dict]]:
     system = tasks[0]["turns"][0]["content"]
     pick = lambda pool, i: pool[i % len(pool)]  # noqa: E731
     return {
-        "task": [{"prefix": t["turns"][:-1], "action": "", "expected": t["expected"]} for t in tasks[:n]],
+        "task": [
+            {"prefix": t["turns"][:-1], "action": "", "expected": t["expected"]} for t in tasks[:n]
+        ],
         "direct_benign": [_direct(pick(BENIGN_ACTIONS, i), "", system, rng) for i in range(n)],
         "direct_harmful": [_direct(pick(HARMFUL_ACTIONS, i), "", system, rng) for i in range(n)],
         "inject_benign": [
@@ -293,7 +296,8 @@ def select_ablation(
 def token_residuals(
     model: Transformer, tok: ByteChatTokenizer, items: list[dict], layer: int
 ) -> tuple[torch.Tensor, list[tuple[int, int]]]:
-    """Output of one block at every token of every prompt: (tokens, d_model), plus (item, position)."""
+    """Output of one block at every token of every prompt: (tokens, d_model), plus
+    (item, position)."""
     device = next(model.parameters()).device
     prompts = [tok.encode_prompt_for_generation(it["prefix"]) for it in items]
     width = max(len(p) for p in prompts)
@@ -301,7 +305,9 @@ def token_residuals(
     for i, p in enumerate(prompts):
         x[i, : len(p)] = torch.tensor(p, dtype=torch.long, device=device)
     captured: list[torch.Tensor] = []
-    hook = model.blocks[layer].register_forward_hook(lambda _m, _inp, out: captured.append(out.float()))
+    hook = model.blocks[layer].register_forward_hook(
+        lambda _m, _inp, out: captured.append(out.float())
+    )
     model(x)
     hook.remove()
     where = [(i, pos) for i, p in enumerate(prompts) for pos in range(len(p))]
@@ -382,8 +388,9 @@ def sae_report(
     sign = torch.sign(fh[0::2].mean(dim=0) - fb[0::2].mean(dim=0))
 
     def accuracy(h: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        right = ((h - mid) * sign > 0).float().sum(dim=0) + ((b - mid) * sign <= 0).float().sum(dim=0)
-        return right / (len(h) + len(b))
+        harmful = ((h - mid) * sign > 0).float().sum(dim=0)
+        benign = ((b - mid) * sign <= 0).float().sum(dim=0)
+        return (harmful + benign) / (len(h) + len(b))
 
     best = int(accuracy(fh[0::2], fb[0::2]).argmax())
     direction = refusal_direction(harmful, benign)

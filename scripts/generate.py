@@ -14,13 +14,16 @@ from pathlib import Path
 import tiktoken
 import torch
 
-from lab.model import load_model
+from lab.model import load_model, pick_device
 from lab.post_train import CHAT_VOCAB_SIZE, ByteChatTokenizer, chat_turns
+from scripts.train_m1 import decode_tokens
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Generate text from a trained StepZero run")
-    p.add_argument("--run", type=str, required=True, help="Run id under --runs-dir, or a run folder")
+    p.add_argument(
+        "--run", type=str, required=True, help="Run id under --runs-dir, or a run folder"
+    )
     p.add_argument("--prompt", type=str, default="Once upon a time")
     p.add_argument("--max-new-tokens", type=int, default=120)
     p.add_argument("--temperature", type=float, default=0.8)
@@ -37,9 +40,7 @@ def main() -> None:
 
     if args.seed is not None:
         torch.manual_seed(args.seed)
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-    )
+    device = pick_device()
     model = load_model(ckpt_path, device)
 
     if model.cfg.vocab_size == CHAT_VOCAB_SIZE:
@@ -47,16 +48,18 @@ def main() -> None:
         meta_path = run_dir / "chat.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
         tok = ByteChatTokenizer()
-        if len(tok.encode_text(args.prompt)) > model.cfg.seq_len // 2:
-            raise SystemExit(f"Message is too long for this model ({model.cfg.seq_len // 2} bytes at most)")
+        limit = model.cfg.seq_len // 2
+        if len(tok.encode_text(args.prompt)) > limit:
+            raise SystemExit(f"Message is too long for this model ({limit} bytes at most)")
         t0 = time.perf_counter()
         turns = chat_turns(
             model, tok, str(meta.get("system", "")), args.prompt, device, bool(meta.get("tools"))
         )
         n_bytes = sum(len(tok.encode_text(t["content"])) for t in turns if t["role"] == "assistant")
-        tok_per_sec = n_bytes / max(1e-6, time.perf_counter() - t0)
+        tok_per_sec = n_bytes / (time.perf_counter() - t0)
         if args.json:
-            print(json.dumps({"completion": turns[-1]["content"], "turns": turns, "tokens": n_bytes, "tok_per_sec": tok_per_sec}))
+            result = {"completion": turns[-1]["content"], "turns": turns}
+            print(json.dumps(result | {"tokens": n_bytes, "tok_per_sec": tok_per_sec}))
         else:
             print("\n".join(f"{t['role']}: {t['content']}" for t in turns))
         return
@@ -82,11 +85,12 @@ def main() -> None:
     new_ids = out[0, prompt_ids.size(1) :].tolist()
     if enc.eot_token in new_ids:
         new_ids = new_ids[: new_ids.index(enc.eot_token)]
-    completion = enc.decode(new_ids)
-    tok_per_sec = len(new_ids) / max(1e-6, time.perf_counter() - t0)
+    completion = decode_tokens(enc, new_ids)
+    tok_per_sec = len(new_ids) / (time.perf_counter() - t0)
 
     if args.json:
-        print(json.dumps({"completion": completion, "tokens": len(new_ids), "tok_per_sec": tok_per_sec}))
+        result = {"completion": completion, "tokens": len(new_ids), "tok_per_sec": tok_per_sec}
+        print(json.dumps(result))
     else:
         print(args.prompt + completion)
 

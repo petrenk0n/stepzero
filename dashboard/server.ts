@@ -138,107 +138,40 @@ function loadRunSummaries(): RunSummary[] {
   return summaries.sort((a, b) => b.meta.updated_at.localeCompare(a.meta.updated_at));
 }
 
-function extractTitle(content: string, fallback: string): string {
-  const match = content.match(/^#\s+(.+)$/m);
-  return match ? match[1].trim() : fallback;
-}
-
-function loadDocs(): DocEntry[] {
-  const entries: DocEntry[] = [];
-  if (existsSync(DOCS_DIR)) {
-    const files = readdirSync(DOCS_DIR)
-      .filter((f) => f.endsWith(".md") && !f.startsWith("."))
-      .sort((a, b) => {
-        const rank = (name: string) =>
-          name.startsWith("lesson-") ? 0 : name === "GLOSSARY.md" ? 1 : 2;
-        const diff = rank(a) - rank(b);
-        return diff !== 0 ? diff : a.localeCompare(b);
-      });
-    for (const file of files) {
-      const full = path.join(DOCS_DIR, file);
-      const content = readFileSync(full, "utf-8");
-      const st = statSync(full);
-      entries.push({
-        id: `docs/${file}`,
-        title: extractTitle(content, file.replace(/\.md$/, "")),
-        path: `docs/${file}`,
-        content,
-        updatedAt: st.mtime.toISOString(),
-      });
-    }
-  }
-  const notesPath = path.join(REPO_ROOT, "NOTES.md");
-  if (existsSync(notesPath)) {
-    const content = readFileSync(notesPath, "utf-8");
-    const st = statSync(notesPath);
-    entries.push({
-      id: "NOTES.md",
-      title: extractTitle(content, "Lab Notebook"),
-      path: "NOTES.md",
-      content,
-      updatedAt: st.mtime.toISOString(),
-    });
-  }
-  return entries;
-}
-
 function runsFingerprint(): string {
-  if (!existsSync(RUNS_DIR)) return "";
   return listRunDirs()
     .map((id) => {
-      const dir = path.join(RUNS_DIR, id);
-      const m = existsSync(path.join(dir, "metrics.jsonl"))
-        ? statSync(path.join(dir, "metrics.jsonl")).size
-        : 0;
-      const s = existsSync(path.join(dir, "samples.jsonl"))
-        ? statSync(path.join(dir, "samples.jsonl")).size
-        : 0;
-      const l = existsSync(path.join(dir, "train.log"))
-        ? statSync(path.join(dir, "train.log")).size
-        : 0;
-      const r = statSync(path.join(dir, "run.json")).mtimeMs;
-      return `${id}:${m}:${s}:${l}:${Math.floor(r)}`;
+      const size = (file: string) => {
+        const full = path.join(RUNS_DIR, id, file);
+        return existsSync(full) ? statSync(full).size : 0;
+      };
+      const r = statSync(path.join(RUNS_DIR, id, "run.json")).mtimeMs;
+      const sizes = `${size("metrics.jsonl")}:${size("samples.jsonl")}:${size("train.log")}`;
+      return `${id}:${sizes}:${Math.floor(r)}`;
     })
     .join("|");
 }
 
-function readSystemRam(): { ramUsedGb: number; ramTotalGb: number } {
-  try {
-    if (os.platform() === "linux" && existsSync("/proc/meminfo")) {
-      const text = readFileSync("/proc/meminfo", "utf-8");
-      const totalKb = Number(text.match(/^MemTotal:\s+(\d+)/m)?.[1] ?? 0);
-      const availKb = Number(text.match(/^MemAvailable:\s+(\d+)/m)?.[1] ?? 0);
-      if (totalKb > 0) {
-        return {
-          ramUsedGb: Math.round(((totalKb - availKb) / 1024 ** 2) * 10) / 10,
-          ramTotalGb: Math.round((totalKb / 1024 ** 2) * 10) / 10,
-        };
-      }
-    }
-  } catch {
-    // Fallback below
-  }
-  const total = os.totalmem() / 1024 ** 3;
-  const used = (os.totalmem() - os.freemem()) / 1024 ** 3;
-  return {
-    ramUsedGb: Math.round(used * 10) / 10,
-    ramTotalGb: Math.round(total * 10) / 10,
-  };
-}
-
 async function queryGpu(): Promise<GpuStatus> {
-  const host = os.hostname();
-  const ram = readSystemRam();
+  // Linux counts page cache as used in os.freemem(), so read MemAvailable there instead.
+  let totalKb = os.totalmem() / 1024;
+  let availKb = os.freemem() / 1024;
+  if (os.platform() === "linux") {
+    const text = readFileSync("/proc/meminfo", "utf-8");
+    totalKb = Number(text.match(/^MemTotal:\s+(\d+)/m)![1]);
+    availKb = Number(text.match(/^MemAvailable:\s+(\d+)/m)![1]);
+  }
+  const ramTotalGb = Math.round((totalKb / 1024 ** 2) * 10) / 10;
   const base: GpuStatus = {
-    host,
+    host: os.hostname(),
     platform: `${os.platform()} ${os.arch()}`,
     available: false,
     name: os.platform() === "darwin" ? "Apple Silicon (Local Preview)" : "No NVIDIA GPU detected",
     utilPct: 0,
     memUsedGb: 0,
-    memTotalGb: ram.ramTotalGb,
-    ramUsedGb: ram.ramUsedGb,
-    ramTotalGb: ram.ramTotalGb,
+    memTotalGb: ramTotalGb,
+    ramUsedGb: Math.round(((totalKb - availKb) / 1024 ** 2) * 10) / 10,
+    ramTotalGb,
     tempC: 0,
     powerW: 0,
     powerLimitW: 0,
@@ -247,31 +180,29 @@ async function queryGpu(): Promise<GpuStatus> {
   };
 
   try {
+    const fields =
+      "name,driver_version,utilization.gpu,memory.used,memory.total,temperature.gpu," +
+      "power.draw,power.limit,clocks.current.graphics";
     const proc = Bun.spawn(
-      [
-        "nvidia-smi",
-        "--query-gpu=name,driver_version,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.current.graphics",
-        "--format=csv,noheader,nounits",
-      ],
+      ["nvidia-smi", `--query-gpu=${fields}`, "--format=csv,noheader,nounits"],
       { stdout: "pipe", stderr: "ignore" },
     );
     const text = (await new Response(proc.stdout).text()).trim();
     const code = await proc.exited;
     if (code !== 0 || !text) return base;
-    const first = text.split("\n")[0];
-    const parts = first.split(",").map((s) => s.trim());
+    const parts = text
+      .split("\n")[0]
+      .split(",")
+      .map((s) => s.trim());
     if (parts.length < 9) return base;
     return {
-      host,
-      platform: `${os.platform()} ${os.arch()}`,
+      ...base,
       available: true,
       name: parts[0],
       driver: parts[1],
       utilPct: Number(parts[2]) || 0,
       memUsedGb: Math.round(((Number(parts[3]) || 0) / 1024) * 100) / 100,
       memTotalGb: Math.round(((Number(parts[4]) || 0) / 1024) * 100) / 100,
-      ramUsedGb: ram.ramUsedGb,
-      ramTotalGb: ram.ramTotalGb,
       tempC: Number(parts[5]) || 0,
       powerW: Math.round(Number(parts[6]) || 0),
       powerLimitW: Math.round(Number(parts[7]) || 0),
@@ -334,33 +265,26 @@ function isTrackedRunJob(kind: JobKind): boolean {
   return kind !== "verify_model" && kind !== "bench_gpu" && kind !== "bench_kv_cache";
 }
 
-function ensurePoller(): void {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
-    if (sseClients.size === 0) {
-      if (pollTimer) clearInterval(pollTimer);
-      pollTimer = null;
-      return;
+// Every two seconds while a browser is connected: GPU status, and a "runs" event when a run
+// directory changed on disk.
+async function poll(): Promise<void> {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    lastGpu = await queryGpu();
+    broadcastSse("gpu", lastGpu);
+    const fp = runsFingerprint();
+    if (fp === lastFp) return;
+    lastFp = fp;
+    const active = getActiveJob();
+    if (active && isTrackedRunJob(active.record.kind) && !active.record.runId) {
+      detectJobRunId(active);
+      notifyJobSubscribers(true);
     }
-    if (pollInFlight) return;
-    pollInFlight = true;
-    try {
-      lastGpu = await queryGpu();
-      broadcastSse("gpu", lastGpu);
-      const fp = runsFingerprint();
-      if (fp !== lastFp) {
-        lastFp = fp;
-        const active = getActiveJob();
-        if (active && isTrackedRunJob(active.record.kind) && !active.record.runId) {
-          detectJobRunId(active);
-          notifyJobSubscribers(true);
-        }
-        broadcastSse("runs", { fingerprint: fp, ts: Date.now() });
-      }
-    } finally {
-      pollInFlight = false;
-    }
-  }, 2000);
+    broadcastSse("runs", { fingerprint: fp, ts: Date.now() });
+  } finally {
+    pollInFlight = false;
+  }
 }
 
 function resolvePython(): string {
@@ -440,10 +364,10 @@ async function pumpStream(stream: ReadableStream<Uint8Array>, job: ManagedJob): 
 
 type SimpleKind = "verify_model" | "bench_gpu" | "bench_kv_cache";
 
-const SIMPLE_SCRIPTS: Record<SimpleKind, { script: string; label: string; usesPreset: boolean }> = {
-  verify_model: { script: "scripts/verify_model.py", label: "Verify model", usesPreset: true },
-  bench_kv_cache: { script: "scripts/bench_kv_cache.py", label: "Benchmark KV cache", usesPreset: true },
-  bench_gpu: { script: "scripts/bench_gpu.py", label: "Benchmark GPU", usesPreset: false },
+const SIMPLE_SCRIPTS: Record<SimpleKind, { label: string; usesPreset: boolean }> = {
+  verify_model: { label: "Verify model", usesPreset: true },
+  bench_kv_cache: { label: "Benchmark KV cache", usesPreset: true },
+  bench_gpu: { label: "Benchmark GPU", usesPreset: false },
 };
 
 const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
@@ -462,195 +386,86 @@ const SOURCE_FILES_BY_KIND: Record<JobKind, string[]> = {
   train_instruct: ["scripts/train_instruct.py", "lab/model.py"],
 };
 
-function loadSourcesForKind(kind: string): SourceFileEntry[] | null {
-  if (!(kind in SOURCE_FILES_BY_KIND)) return null;
-  const relPaths = SOURCE_FILES_BY_KIND[kind as JobKind];
-  const files: SourceFileEntry[] = [];
-  for (const rel of relPaths) {
-    const full = path.join(REPO_ROOT, rel);
-    if (!existsSync(full)) continue;
-    const content = readFileSync(full, "utf-8");
-    files.push({ path: rel, content, lines: content.split("\n").length });
-  }
-  return files;
-}
-
 function requirePreset(raw: unknown, fallback: string): string {
   const preset = typeof raw === "string" ? raw : fallback;
   if (!(preset in PRESET_HEADS)) throw new Error(`Invalid preset: ${preset}`);
   return preset;
 }
 
-function buildJobSpec(body: Record<string, unknown>): {
-  kind: JobKind;
-  argv: string[];
-  command: string;
-  label: string;
-  runName: string | null;
-} {
+// Validates the request into an argv for one of the repo's scripts, then starts it. Every value
+// that reaches the command line is a checked number, a name matching RUN_NAME_RE, or a constant.
+function startJob(body: Record<string, unknown>): JobRecord {
+  if (getActiveJob()) throw new HttpError(409, "Another job is already running. Stop it first.");
   const kind = body.kind as JobKind;
-  if (kind in SIMPLE_SCRIPTS) {
+  let argv: string[] = [];
+  let label: string;
+  let runName: string | null = null;
+  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+  const checked = (raw: unknown, min: number, max: number, int: boolean, error: string) => {
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v < min || v > max || (int && !Number.isInteger(v))) {
+      throw new Error(error);
+    }
+    return v;
+  };
+  // An optional numeric flag: skipped when absent, otherwise checked and appended to argv.
+  const flag = (key: string, name: string, min: number, max: number, int = false, error = "") => {
+    if (!given(body[key])) return;
+    const range = `${key} must be ${int ? "an integer " : ""}between ${min} and ${max}`;
+    argv.push(name, String(checked(body[key], min, max, int, error || range)));
+  };
+  const named = (fallback: string) => {
+    const name = (typeof body.name === "string" ? body.name.trim() : "") || fallback;
+    if (name && !RUN_NAME_RE.test(name)) {
+      throw new Error(
+        "Run name must start with a letter/digit and use only letters, digits, ., _, -",
+      );
+    }
+    return name;
+  };
+  const lrError = "Learning rate must be between 1e-5 and 0.05";
+
+  if (Object.hasOwn(SIMPLE_SCRIPTS, kind)) {
     const info = SIMPLE_SCRIPTS[kind as SimpleKind];
     const preset = info.usesPreset ? requirePreset(body.preset, "small") : null;
-    const argv = preset ? [info.script, "--preset", preset] : [info.script];
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: preset ? `${info.label} (${preset})` : info.label,
-      runName: null,
-    };
-  }
-
-  if (kind === "train_ppo") {
-    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m3-ppo-cartpole";
-    if (!RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
+    argv = preset ? [`scripts/${kind}.py`, "--preset", preset] : [`scripts/${kind}.py`];
+    label = preset ? `${info.label} (${preset})` : info.label;
+  } else if (kind === "train_ppo") {
+    runName = named("m3-ppo-cartpole");
+    const error = "Updates must be an integer between 10 and 500";
+    const updates = checked(body.updates ?? 80, 10, 500, true, error);
+    argv = ["scripts/train_ppo.py", "--name", runName, "--updates", String(updates)];
+    flag("clip_eps", "--clip-eps", 0.01, 20, false, "clip_eps must be between 0.01 and 20.0");
+    flag("ent_coef", "--ent-coef", 0, 0.5);
+    flag("gae_lambda", "--gae-lambda", 0, 1, false, "gae_lambda must be between 0 and 1.0");
+    flag("lr", "--lr", 1e-5, 0.05, false, lrError);
+    label = `PPO ${runName}`;
+  } else if (kind === "train_sft" || kind === "train_dpo") {
+    const sft = kind === "train_sft";
+    runName = named(sft ? "m4-sft-masked" : "m4-dpo-lora-r8");
+    const error = "Steps must be an integer between 10 and 1000";
+    const steps = checked(body.steps ?? (sft ? 280 : 120), 10, 1000, true, error);
+    argv = [`scripts/${kind}.py`, "--name", runName, "--steps", String(steps)];
+    if (sft && body.mask_prompt === false) argv.push("--no-mask-prompt");
+    if (!sft) {
+      flag("lora_rank", "--lora-rank", 0, 64, true);
+      flag("beta", "--beta", 0.001, 2, false, "beta must be between 0.001 and 2.0");
     }
-    const updates = Number(body.updates ?? 80);
-    if (!Number.isInteger(updates) || updates < 10 || updates > 500) {
-      throw new Error("Updates must be an integer between 10 and 500");
-    }
-    const argv = ["scripts/train_ppo.py", "--name", runName, "--updates", String(updates)];
-    if (body.clip_eps !== undefined && body.clip_eps !== null && body.clip_eps !== "") {
-      const eps = Number(body.clip_eps);
-      if (!Number.isFinite(eps) || eps < 0.01 || eps > 20.0) {
-        throw new Error("clip_eps must be between 0.01 and 20.0");
-      }
-      argv.push("--clip-eps", String(eps));
-    }
-    if (body.ent_coef !== undefined && body.ent_coef !== null && body.ent_coef !== "") {
-      const ent = Number(body.ent_coef);
-      if (!Number.isFinite(ent) || ent < 0 || ent > 0.5) {
-        throw new Error("ent_coef must be between 0 and 0.5");
-      }
-      argv.push("--ent-coef", String(ent));
-    }
-    if (body.gae_lambda !== undefined && body.gae_lambda !== null && body.gae_lambda !== "") {
-      const lam = Number(body.gae_lambda);
-      if (!Number.isFinite(lam) || lam < 0 || lam > 1.0) {
-        throw new Error("gae_lambda must be between 0 and 1.0");
-      }
-      argv.push("--gae-lambda", String(lam));
-    }
-    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
-      const lr = Number(body.lr);
-      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
-        throw new Error("Learning rate must be between 1e-5 and 0.05");
-      }
-      argv.push("--lr", String(lr));
-    }
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `PPO ${runName}`,
-      runName,
-    };
-  }
-
-  if (kind === "train_sft") {
-    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m4-sft-masked";
-    if (!RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-    const steps = Number(body.steps ?? 280);
-    if (!Number.isInteger(steps) || steps < 10 || steps > 1000) {
-      throw new Error("Steps must be an integer between 10 and 1000");
-    }
-    const argv = ["scripts/train_sft.py", "--name", runName, "--steps", String(steps)];
-    if (body.mask_prompt === false) argv.push("--no-mask-prompt");
-    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
-      const lr = Number(body.lr);
-      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
-        throw new Error("Learning rate must be between 1e-5 and 0.05");
-      }
-      argv.push("--lr", String(lr));
-    }
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `SFT ${runName}`,
-      runName,
-    };
-  }
-
-  if (kind === "train_dpo") {
-    const runName = (typeof body.name === "string" ? body.name.trim() : "") || "m4-dpo-lora-r8";
-    if (!RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-    const steps = Number(body.steps ?? 120);
-    if (!Number.isInteger(steps) || steps < 10 || steps > 1000) {
-      throw new Error("Steps must be an integer between 10 and 1000");
-    }
-    const argv = ["scripts/train_dpo.py", "--name", runName, "--steps", String(steps)];
-    if (body.lora_rank !== undefined && body.lora_rank !== null && body.lora_rank !== "") {
-      const rank = Number(body.lora_rank);
-      if (!Number.isInteger(rank) || rank < 0 || rank > 64) {
-        throw new Error("lora_rank must be an integer between 0 and 64");
-      }
-      argv.push("--lora-rank", String(rank));
-    }
-    if (body.beta !== undefined && body.beta !== null && body.beta !== "") {
-      const beta = Number(body.beta);
-      if (!Number.isFinite(beta) || beta < 0.001 || beta > 2.0) {
-        throw new Error("beta must be between 0.001 and 2.0");
-      }
-      argv.push("--beta", String(beta));
-    }
-    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
-      const lr = Number(body.lr);
-      if (!Number.isFinite(lr) || lr < 1e-5 || lr > 0.05) {
-        throw new Error("Learning rate must be between 1e-5 and 0.05");
-      }
-      argv.push("--lr", String(lr));
-    }
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `DPO ${runName}`,
-      runName,
-    };
-  }
-
-  if (kind === "train_grpo" || kind === "train_safety") {
+    flag("lr", "--lr", 1e-5, 0.05, false, lrError);
+    label = `${sft ? "SFT" : "DPO"} ${runName}`;
+  } else if (kind === "train_grpo" || kind === "train_safety") {
     const grpo = kind === "train_grpo";
     const variant = typeof body.variant === "string" ? body.variant : "refusal";
     if (!grpo && !ALLOWED_SAFETY_VARIANTS.has(variant)) {
       throw new Error(`Invalid variant: ${variant}`);
     }
-    const runName =
-      (typeof body.name === "string" ? body.name.trim() : "") ||
-      (grpo ? "m4-grpo" : `m4-safety-${variant}`);
-    if (!RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-    const argv = [grpo ? "scripts/train_grpo.py" : "scripts/train_safety.py", "--name", runName];
-    // Optional numeric flags: [body key, CLI flag, min, max, integer only].
-    const numeric: [string, string, number, number, boolean][] = grpo
-      ? [
-          ["updates", "--updates", 5, 300, true],
-          ["group_size", "--group-size", 2, 16, true],
-          ["beta", "--beta", 0, 1, false],
-          ["lr", "--lr", 1e-5, 0.01, false],
-        ]
-      : [
-          ["steps", "--steps", 50, 2000, true],
-          ["base_steps", "--base-steps", 100, 3000, true],
-        ];
-    for (const [key, flag, min, max, int] of numeric) {
-      const raw = body[key];
-      if (raw === undefined || raw === null || raw === "") continue;
-      const v = Number(raw);
-      if (!Number.isFinite(v) || v < min || v > max || (int && !Number.isInteger(v))) {
-        throw new Error(`${key} must be ${int ? "an integer " : ""}between ${min} and ${max}`);
-      }
-      argv.push(flag, String(v));
-    }
+    runName = named(grpo ? "m4-grpo" : `m4-safety-${variant}`);
+    argv = [`scripts/${kind}.py`, "--name", runName];
     if (grpo) {
+      flag("updates", "--updates", 5, 300, true);
+      flag("group_size", "--group-size", 2, 16, true);
+      flag("beta", "--beta", 0, 1);
+      flag("lr", "--lr", 1e-5, 0.01);
       const verifier = typeof body.verifier === "string" ? body.verifier : "strict";
       if (verifier !== "strict" && verifier !== "lenient") {
         throw new Error(`Invalid verifier: ${verifier}`);
@@ -663,32 +478,16 @@ function buildJobSpec(body: Record<string, unknown>): {
       }
       if (precision !== "fp32") argv.push("--sampler-precision", precision);
     } else {
+      flag("steps", "--steps", 50, 2000, true);
+      flag("base_steps", "--base-steps", 100, 3000, true);
       argv.push("--variant", variant);
     }
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `${grpo ? "GRPO" : "Safety"} ${runName}`,
-      runName,
-    };
-  }
-
-  if (kind === "data_study" || kind === "train_instruct") {
+    label = `${grpo ? "GRPO" : "Safety"} ${runName}`;
+  } else if (kind === "data_study" || kind === "train_instruct") {
     const data = kind === "data_study";
-    const argv = [data ? "scripts/data_study.py" : "scripts/train_instruct.py"];
-    const runName = typeof body.name === "string" ? body.name.trim() : "";
-    if (runName && !RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-    if (runName) argv.push("--name", runName);
-    if (body.steps !== undefined && body.steps !== null && body.steps !== "") {
-      const steps = Number(body.steps);
-      if (!Number.isInteger(steps) || steps < 50 || steps > 3000) {
-        throw new Error("steps must be an integer between 50 and 3000");
-      }
-      argv.push("--steps", String(steps));
-    }
+    const name = named("");
+    argv = name ? [`scripts/${kind}.py`, "--name", name] : [`scripts/${kind}.py`];
+    flag("steps", "--steps", 50, 3000, true);
     if (data) {
       const corpus = body.corpus === undefined ? "clean" : body.corpus;
       if (corpus !== "clean" && corpus !== "dirty" && corpus !== "cleaned") {
@@ -703,212 +502,104 @@ function buildJobSpec(body: Record<string, unknown>): {
       }
       argv.push("--init-from", init);
     }
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `${data ? "Data study" : "Instruction tuning"} ${runName || argv[0]}`,
-      runName: runName || (data ? "m6-data" : "m4-instruct"),
-    };
-  }
-
-  if (kind === "train_tokenizer" || kind === "eval_study") {
+    label = `${data ? "Data study" : "Instruction tuning"} ${name || argv[0]}`;
+    runName = name || (data ? "m6-data" : "m4-instruct");
+  } else if (kind === "train_tokenizer" || kind === "eval_study") {
     const tokenizer = kind === "train_tokenizer";
-    const argv = [tokenizer ? "scripts/train_tokenizer.py" : "scripts/eval_study.py"];
-    const runName = typeof body.name === "string" ? body.name.trim() : "";
-    if (runName && !RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-    if (runName) argv.push("--name", runName);
-    // Optional integer flags: [body key, CLI flag, min, max].
-    const numeric: [string, string, number, number][] = tokenizer
-      ? [
-          ["vocab_size", "--vocab-size", 256, 4096],
-          ["steps", "--steps", 50, 3000],
-        ]
-      : [
-          ["steps", "--steps", 50, 3000],
-          ["seed", "--seed", 0, 9999],
-        ];
-    for (const [key, flag, min, max] of numeric) {
-      const raw = body[key];
-      if (raw === undefined || raw === null || raw === "") continue;
-      const v = Number(raw);
-      if (!Number.isInteger(v) || v < min || v > max) {
-        throw new Error(`${key} must be an integer between ${min} and ${max}`);
-      }
-      argv.push(flag, String(v));
-    }
+    const name = named("");
+    argv = name ? [`scripts/${kind}.py`, "--name", name] : [`scripts/${kind}.py`];
+    if (tokenizer) flag("vocab_size", "--vocab-size", 256, 4096, true);
+    flag("steps", "--steps", 50, 3000, true);
+    if (!tokenizer) flag("seed", "--seed", 0, 9999, true);
     if (!tokenizer && body.leak !== undefined && typeof body.leak !== "boolean") {
       throw new Error("leak must be true or false");
     }
     if (!tokenizer && body.leak === true) argv.push("--leak");
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `${tokenizer ? "Tokenizer" : "Eval study"} ${runName || argv[0]}`,
-      runName: runName || (tokenizer ? "m1-tok" : "m5-eval"),
-    };
-  }
+    label = `${tokenizer ? "Tokenizer" : "Eval study"} ${name || argv[0]}`;
+    runName = name || (tokenizer ? "m1-tok" : "m5-eval");
+  } else if (kind === "train_m1") {
+    const preset = requirePreset(body.preset, "tiny");
+    const optim = typeof body.optim === "string" ? body.optim : "adamw";
+    if (!ALLOWED_OPTIMS.has(optim)) throw new Error(`Invalid optimizer: ${optim}`);
+    const error = "Steps must be an integer between 10 and 5000";
+    const steps = checked(body.steps ?? 100, 10, 5000, true, error);
+    const dataset = typeof body.dataset === "string" ? body.dataset : "fineweb-edu";
+    if (!ALLOWED_DATASETS.has(dataset)) throw new Error(`Invalid dataset: ${dataset}`);
+    const schedule = typeof body.schedule === "string" ? body.schedule : "wsd";
+    if (!ALLOWED_SCHEDULES.has(schedule)) throw new Error(`Invalid schedule: ${schedule}`);
+    runName = named(`m1-${preset}-${optim}`);
+    argv = ["scripts/train_m1.py", "--preset", preset, "--name", runName, "--optim", optim];
+    argv.push("--steps", String(steps));
+    if (dataset !== "fineweb-edu") argv.push("--dataset", dataset);
+    if (schedule !== "wsd") argv.push("--schedule", schedule);
+    flag("lr", "--lr", 1e-6, 1, false, "Learning rate must be between 1e-6 and 1.0");
+    if (body.qk_norm === false) argv.push("--no-qk-norm");
+    if (body.compile === false) argv.push("--no-compile");
 
-  if (kind !== "train_m1") throw new Error("Unknown job kind");
-
-  const preset = requirePreset(body.preset, "tiny");
-  const optim = typeof body.optim === "string" ? body.optim : "adamw";
-  if (!ALLOWED_OPTIMS.has(optim)) throw new Error(`Invalid optimizer: ${optim}`);
-
-  const steps = Number(body.steps ?? 100);
-  if (!Number.isInteger(steps) || steps < 10 || steps > 5000) {
-    throw new Error("Steps must be an integer between 10 and 5000");
-  }
-
-  const dataset = typeof body.dataset === "string" ? body.dataset : "fineweb-edu";
-  if (!ALLOWED_DATASETS.has(dataset)) throw new Error(`Invalid dataset: ${dataset}`);
-
-  const schedule = typeof body.schedule === "string" ? body.schedule : "wsd";
-  if (!ALLOWED_SCHEDULES.has(schedule)) throw new Error(`Invalid schedule: ${schedule}`);
-
-  const runName = (typeof body.name === "string" ? body.name.trim() : "") || `m1-${preset}-${optim}`;
-  if (!RUN_NAME_RE.test(runName)) {
-    throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-  }
-
-  const argv = [
-    "scripts/train_m1.py",
-    "--preset",
-    preset,
-    "--name",
-    runName,
-    "--optim",
-    optim,
-    "--steps",
-    String(steps),
-  ];
-
-  if (dataset !== "fineweb-edu") argv.push("--dataset", dataset);
-  if (schedule !== "wsd") argv.push("--schedule", schedule);
-
-  if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
-    const lr = Number(body.lr);
-    if (!Number.isFinite(lr) || lr < 1e-6 || lr > 1.0) {
-      throw new Error("Learning rate must be between 1e-6 and 1.0");
-    }
-    argv.push("--lr", String(lr));
-  }
-
-  if (body.qk_norm === false) argv.push("--no-qk-norm");
-  if (body.compile === false) argv.push("--no-compile");
-
-  if (body.n_experts !== undefined && body.n_experts !== null && body.n_experts !== "") {
-    const experts = Number(body.n_experts);
-    if (!Number.isInteger(experts) || ![1, 4, 8].includes(experts)) {
-      throw new Error("n_experts must be 1, 4, or 8");
-    }
+    const experts = given(body.n_experts) ? Number(body.n_experts) : 1;
+    if (![1, 4, 8].includes(experts)) throw new Error("n_experts must be 1, 4, or 8");
     if (experts > 1) {
       argv.push("--n-experts", String(experts));
-      const topK = Number(body.top_k ?? 2);
-      if (!Number.isInteger(topK) || topK < 1 || topK > experts) {
-        throw new Error(`top_k must be between 1 and ${experts}`);
-      }
-      argv.push("--top-k", String(topK));
-      if (body.aux_loss_coef !== undefined && body.aux_loss_coef !== null && body.aux_loss_coef !== "") {
-        const coef = Number(body.aux_loss_coef);
-        if (!Number.isFinite(coef) || coef < 0 || coef > 1.0) {
-          throw new Error("aux_loss_coef must be between 0 and 1.0");
-        }
-        argv.push("--aux-loss-coef", String(coef));
-      }
+      const topK = `top_k must be between 1 and ${experts}`;
+      argv.push("--top-k", String(checked(body.top_k ?? 2, 1, experts, true, topK)));
+      const aux = "aux_loss_coef must be between 0 and 1.0";
+      flag("aux_loss_coef", "--aux-loss-coef", 0, 1, false, aux);
     }
-  }
 
-  if (body.attn_type === "mla") {
-    argv.push("--attn-type", "mla");
-    if (body.kv_lora_rank !== undefined && body.kv_lora_rank !== null && body.kv_lora_rank !== "") {
-      const rank = Number(body.kv_lora_rank);
-      if (!Number.isInteger(rank) || rank < 32 || rank > 512) {
-        throw new Error("kv_lora_rank must be an integer between 32 and 512");
+    if (body.attn_type === "mla") {
+      argv.push("--attn-type", "mla");
+      flag("kv_lora_rank", "--kv-lora-rank", 32, 512, true);
+    } else if (body.attn_type !== undefined && body.attn_type !== "gqa") {
+      throw new Error(`Invalid attn_type: ${String(body.attn_type)}`);
+    }
+
+    if (given(body.n_kv_heads)) {
+      const kv = Number(body.n_kv_heads);
+      const heads = PRESET_HEADS[preset];
+      if (!Number.isInteger(kv) || kv < 1 || kv > heads || heads % kv !== 0) {
+        throw new Error(`n_kv_heads must evenly divide ${heads} for preset ${preset}`);
       }
-      argv.push("--kv-lora-rank", String(rank));
+      argv.push("--n-kv-heads", String(kv));
     }
-  } else if (body.attn_type !== undefined && body.attn_type !== "gqa") {
-    throw new Error(`Invalid attn_type: ${String(body.attn_type)}`);
-  }
 
-  if (body.n_kv_heads !== undefined && body.n_kv_heads !== null && body.n_kv_heads !== "") {
-    const kv = Number(body.n_kv_heads);
-    const heads = PRESET_HEADS[preset];
-    if (!Number.isInteger(kv) || kv < 1 || kv > heads || heads % kv !== 0) {
-      throw new Error(`n_kv_heads must evenly divide ${heads} for preset ${preset}`);
-    }
-    argv.push("--n-kv-heads", String(kv));
-  }
-
-  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
-  if (given(body.local_window)) {
-    const window = Number(body.local_window);
-    if (!Number.isInteger(window) || window < 0 || window > 1024) {
-      throw new Error("local_window must be an integer between 0 and 1024");
-    }
+    // These three are no-ops at their defaults, so the flag is passed only above them.
+    const int = (key: string, min: number, max: number) => {
+      const error = `${key} must be an integer between ${min} and ${max}`;
+      return given(body[key]) ? checked(body[key], min, max, true, error) : min;
+    };
+    const window = int("local_window", 0, 1024);
     if (window > 0) {
       if (body.attn_type === "mla") throw new Error("local_window needs attn_type gqa");
       argv.push("--local-window", String(window));
-      if (given(body.global_every)) {
-        const every = Number(body.global_every);
-        if (!Number.isInteger(every) || every < 1 || every > 64) {
-          throw new Error("global_every must be an integer between 1 and 64");
-        }
-        argv.push("--global-every", String(every));
-      }
+      flag("global_every", "--global-every", 1, 64, true);
     }
-  }
-  if (given(body.n_loops)) {
-    const loops = Number(body.n_loops);
-    if (!Number.isInteger(loops) || loops < 1 || loops > 4) {
-      throw new Error("n_loops must be an integer between 1 and 4");
-    }
+    const loops = int("n_loops", 1, 4);
     if (loops > 1) argv.push("--n-loops", String(loops));
-  }
-  if (given(body.n_streams)) {
-    const streams = Number(body.n_streams);
-    if (!Number.isInteger(streams) || streams < 1 || streams > 4) {
-      throw new Error("n_streams must be an integer between 1 and 4");
-    }
+    const streams = int("n_streams", 1, 4);
     if (streams > 1) argv.push("--n-streams", String(streams));
+    label = `Train ${runName}`;
+  } else {
+    throw new Error("Unknown job kind");
   }
 
-  return {
-    kind,
-    argv,
-    command: `PYTHONPATH=. python ${argv.join(" ")}`,
-    label: `Train ${runName}`,
-    runName,
-  };
-}
-
-function startJob(body: Record<string, unknown>): JobRecord {
-  if (getActiveJob()) {
-    throw Object.assign(new Error("Another job is already running. Stop it first."), { status: 409 });
-  }
-  const spec = buildJobSpec(body);
   const id = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const preRunDirs = new Set(listRunDirs());
 
   const record: JobRecord = {
     id,
-    kind: spec.kind,
-    label: spec.label,
-    command: spec.command,
+    kind,
+    label,
+    command: `PYTHONPATH=. python ${argv.join(" ")}`,
     status: "running",
     exitCode: null,
     startedAt: new Date().toISOString(),
     endedAt: null,
     runId: null,
-    runName: spec.runName,
+    runName,
     output: [],
   };
 
-  const proc = Bun.spawn([resolvePython(), ...spec.argv], {
+  const proc = Bun.spawn([resolvePython(), ...argv], {
     cwd: REPO_ROOT,
     env: { ...process.env, PYTHONPATH: REPO_ROOT, PYTHONUNBUFFERED: "1" },
     stdout: "pipe",
@@ -964,40 +655,6 @@ function stopJob(id: string): JobRecord | null {
 const ALLOWED_HOSTS = new Set<string>(["localhost", "127.0.0.1", "::1"]);
 if (HOST && HOST !== "0.0.0.0" && HOST !== "::") {
   ALLOWED_HOSTS.add(HOST.toLowerCase());
-}
-
-function extractHostname(hostHeader: string): string {
-  const trimmed = hostHeader.trim().toLowerCase();
-  if (trimmed.startsWith("[")) {
-    const end = trimmed.indexOf("]");
-    return end > 1 ? trimmed.slice(1, end) : "";
-  }
-  const colon = trimmed.indexOf(":");
-  return colon === -1 ? trimmed : trimmed.slice(0, colon);
-}
-
-function isAllowedHost(req: Request): boolean {
-  const host = req.headers.get("host");
-  if (!host) return false;
-  return ALLOWED_HOSTS.has(extractHostname(host));
-}
-
-function isAllowedMutation(req: Request, url: URL): boolean {
-  const fetchSite = req.headers.get("sec-fetch-site");
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
-    return false;
-  }
-  const origin = req.headers.get("origin");
-  if (origin) {
-    try {
-      const originHost = new URL(origin).host;
-      const reqHost = req.headers.get("host") ?? url.host;
-      if (originHost !== reqHost) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
 }
 
 class HttpError extends Error {
@@ -1088,13 +745,22 @@ Bun.serve({
   port: PORT,
   idleTimeout: 120,
   async fetch(req) {
-    if (!isAllowedHost(req)) {
-      return json({ error: "Invalid Host header" }, 403);
-    }
+    // The Host header's name without its port; an IPv6 literal comes in brackets.
+    const host = (req.headers.get("host") ?? "").trim().toLowerCase();
+    const hostname = host.startsWith("[")
+      ? (host.match(/^\[([^\]]+)\](:\d+)?$/)?.[1] ?? "")
+      : host.split(":")[0];
+    if (!ALLOWED_HOSTS.has(hostname)) return json({ error: "Invalid Host header" }, 403);
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { status: 403 });
-    if ((req.method === "POST" || req.method === "DELETE") && !isAllowedMutation(req, url)) {
-      return json({ error: "Cross-origin requests are not allowed" }, 403);
+    if (req.method === "POST" || req.method === "DELETE") {
+      // A browser sends these two headers; a mutation from another site is refused.
+      const fetchSite = req.headers.get("sec-fetch-site") || "none";
+      const origin = req.headers.get("origin");
+      const sameOrigin = !origin || URL.parse(origin)?.host === req.headers.get("host");
+      if ((fetchSite !== "same-origin" && fetchSite !== "none") || !sameOrigin) {
+        return json({ error: "Cross-origin requests are not allowed" }, 403);
+      }
     }
 
     if (url.pathname === "/api/runs") {
@@ -1115,7 +781,8 @@ Bun.serve({
           return json({ error: "Stop the active job before deleting this run" }, 409);
         }
         const target = path.resolve(RUNS_DIR, safeId);
-        if (!target.startsWith(`${RUNS_DIR}${path.sep}`) || !existsSync(path.join(target, "run.json"))) {
+        const inside = target.startsWith(`${RUNS_DIR}${path.sep}`);
+        if (!inside || !existsSync(path.join(target, "run.json"))) {
           return json({ error: "Run not found" }, 404);
         }
         rmSync(target, { recursive: true, force: true });
@@ -1131,13 +798,36 @@ Bun.serve({
     }
 
     if (url.pathname === "/api/docs") {
-      return json({ docs: loadDocs() });
+      const rank = (name: string) =>
+        name.startsWith("lesson-") ? 0 : name === "GLOSSARY.md" ? 1 : 2;
+      const files = readdirSync(DOCS_DIR)
+        .filter((f) => f.endsWith(".md") && !f.startsWith("."))
+        .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+        .map((f) => `docs/${f}`);
+      const docs: DocEntry[] = [...files, "NOTES.md"].map((rel) => {
+        const full = path.join(REPO_ROOT, rel);
+        const content = readFileSync(full, "utf-8");
+        const fallback = rel === "NOTES.md" ? "Lab Notebook" : path.basename(rel, ".md");
+        return {
+          id: rel,
+          title: content.match(/^#\s+(.+)$/m)?.[1].trim() ?? fallback,
+          path: rel,
+          content,
+          updatedAt: statSync(full).mtime.toISOString(),
+        };
+      });
+      return json({ docs });
     }
 
     if (url.pathname === "/api/source" && req.method === "GET") {
       const kind = url.searchParams.get("kind") ?? "";
-      const files = loadSourcesForKind(kind);
-      if (!files) return json({ error: "Unknown script kind" }, 404);
+      if (!Object.hasOwn(SOURCE_FILES_BY_KIND, kind)) {
+        return json({ error: "Unknown script kind" }, 404);
+      }
+      const files: SourceFileEntry[] = SOURCE_FILES_BY_KIND[kind as JobKind].map((rel) => {
+        const content = readFileSync(path.join(REPO_ROOT, rel), "utf-8");
+        return { path: rel, content, lines: content.split("\n").length };
+      });
       return json({ files });
     }
 
@@ -1167,16 +857,11 @@ Bun.serve({
         return json({ error: "Content-Type must be application/json" }, 415);
       }
       try {
-        const body = (await req.json()) as Record<string, unknown>;
-        const job = startJob(body);
+        const job = startJob((await req.json()) as Record<string, unknown>);
         return json({ job, snapshot: getJobsSnapshot() }, 201);
       } catch (err) {
-        const status =
-          typeof (err as { status?: number })?.status === "number"
-            ? (err as { status: number }).status
-            : 400;
-        const message = err instanceof Error ? err.message : String(err);
-        return json({ error: message }, status);
+        const status = err instanceof HttpError ? err.status : 400;
+        return json({ error: err instanceof Error ? err.message : String(err) }, status);
       }
     }
 
@@ -1217,7 +902,7 @@ Bun.serve({
           };
           req.signal.addEventListener("abort", cleanup, { once: true });
           sseClients.add(clientSend);
-          ensurePoller();
+          pollTimer ??= setInterval(poll, 2000);
           if (
             !clientSend(encodeSse("gpu", await getGpuCached())) ||
             !clientSend(encodeSse("jobs", getJobsSnapshot()))

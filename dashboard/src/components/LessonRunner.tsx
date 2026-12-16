@@ -86,10 +86,6 @@ function usesModelPreset(kind: JobKind): boolean {
   return kind === "verify_model" || kind === "bench_kv_cache" || kind === "train_m1";
 }
 
-function isTrackedKind(kind: JobKind): boolean {
-  return kind !== "verify_model" && kind !== "bench_gpu" && kind !== "bench_kv_cache";
-}
-
 function parseRunBlock(raw: string): ParsedRunSpec | null {
   const map: Record<string, string> = {};
   for (const line of raw.split("\n")) {
@@ -804,7 +800,9 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             ) : (
-              isTrackedKind(job.kind) &&
+              job.kind !== "verify_model" &&
+              job.kind !== "bench_gpu" &&
+              job.kind !== "bench_kv_cache" &&
               job.status === "running" && (
                 <span className="font-mono text-[11.5px] text-muted-foreground">
                   Initializing run…

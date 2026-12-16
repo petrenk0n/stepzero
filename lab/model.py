@@ -34,7 +34,8 @@ class ModelConfig:
     # Milestone 2: optional Sparse MoE & Multi-Head Latent Attention (MLA)
     n_experts: int = 1  # >1 enables top-k MoE FFN instead of dense SwiGLU
     top_k: int = 2  # active experts per token when n_experts > 1
-    d_ff_expert: int | None = None  # defaults to d_ff // top_k (rounded to 64) for matched active FLOPs
+    # Defaults to d_ff // top_k (rounded to 64) for matched active FLOPs.
+    d_ff_expert: int | None = None
     aux_loss_coef: float = 0.01  # Switch-style load-balancing loss weight
     attn_type: str = "gqa"  # "gqa" or "mla"
     kv_lora_rank: int = 128  # MLA compressed KV latent dimension
@@ -80,7 +81,8 @@ class ModelConfig:
             assert 1 <= self.top_k <= self.n_experts, "top_k must be in [1, n_experts]"
         assert self.attn_type in ("gqa", "mla"), f"Unknown attn_type: {self.attn_type}"
         assert self.n_loops >= 1 and self.n_streams >= 1 and self.global_every >= 1
-        assert self.local_window == 0 or self.attn_type == "gqa", "local attention needs attn_type='gqa'"
+        local_ok = self.local_window == 0 or self.attn_type == "gqa"
+        assert local_ok, "local attention needs attn_type='gqa'"
         if self.attn_type == "mla":
             assert self.rope_head_dim % 2 == 0 and self.rope_head_dim < self.head_dim, (
                 "rope_head_dim must be even and < head_dim for MLA"
@@ -172,8 +174,9 @@ class MLACache:
         device: torch.device,
         dtype: torch.dtype,
     ) -> None:
-        self.c_kv = torch.zeros((n_layers, batch_size, max_seq_len, kv_lora_rank), device=device, dtype=dtype)
-        self.k_rope = torch.zeros((n_layers, batch_size, max_seq_len, rope_head_dim), device=device, dtype=dtype)
+        shape = (n_layers, batch_size, max_seq_len)
+        self.c_kv = torch.zeros((*shape, kv_lora_rank), device=device, dtype=dtype)
+        self.k_rope = torch.zeros((*shape, rope_head_dim), device=device, dtype=dtype)
         self.pos = 0
         self.max_seq_len = max_seq_len
 
@@ -368,7 +371,8 @@ class MoELayer(nn.Module):
         logits = self.router(x_flat)  # (N, E)
         probs = F.softmax(logits.float(), dim=-1)
         topk_probs, topk_idx = torch.topk(probs, self.top_k, dim=-1)  # (N, K)
-        # Skip renormalization when top_k == 1 (dividing by itself yields constant 1 and zero router grad)
+        # Skip renormalization when top_k == 1: dividing by itself yields a constant 1 and a
+        # zero router gradient.
         if self.top_k == 1:
             topk_weights = topk_probs.to(x.dtype)
         else:
@@ -519,7 +523,8 @@ class Transformer(nn.Module):
         return total - self.cfg.n_layers * inactive_experts * per_expert
 
     def flops_per_token(self, seq_len: int | None = None) -> float:
-        """Exact training FLOPs/token: 6 * N_active_non_emb + 12 * L * H * D * T (PaLM/Chinchilla)."""
+        """Exact training FLOPs/token, as PaLM and Chinchilla count them:
+        6 * N_active_non_emb + 12 * L * H * D * T."""
         cfg = self.cfg
         t = seq_len or cfg.seq_len
         n = self.active_params(non_embedding=True)
@@ -528,7 +533,9 @@ class Transformer(nn.Module):
         inactive = 0
         if cfg.n_experts > 1:
             inactive = (cfg.n_experts - cfg.top_k) * 3 * cfg.d_model * cfg.expert_d_ff
-        looped = sum(sum(p.numel() for p in self.blocks[i].parameters()) - inactive for i in range(lo, hi))
+        looped = sum(
+            sum(p.numel() for p in self.blocks[i].parameters()) - inactive for i in range(lo, hi)
+        )
         n += (cfg.n_loops - 1) * looped
         # A local layer only scores the last `local_window` tokens
         attn_t = sum(min(t, cfg.local_window) if cfg.is_local(i) else t for i in cfg.layer_schedule)
@@ -664,6 +671,20 @@ class Transformer(nn.Module):
             logits, _ = self(next_id, kv_cache=cache)
 
         return torch.cat(out, dim=1)
+
+
+def pick_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def device_name(device: torch.device) -> str:
+    if device.type == "cuda":
+        return torch.cuda.get_device_name(0)
+    return "Apple Silicon (MPS)" if device.type == "mps" else "CPU"
 
 
 def save_model(model: Transformer, path) -> None:

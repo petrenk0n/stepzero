@@ -37,7 +37,10 @@ def _write_run(
         (run_dir / "train.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
 
 
-def seed_all(runs_dir: Path) -> None:
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    runs_dir = parser.parse_args().runs_dir
     rng = random.Random(42)
     now = datetime.now(timezone.utc)
 
@@ -51,7 +54,9 @@ def seed_all(runs_dir: Path) -> None:
         if step == 1450:
             loss += 0.42  # realistic mid-run spike without QK-norm
         val_loss = loss + 0.06 + rng.gauss(0, 0.01)
-        lr = 6e-4 * (step / 200) if step < 200 else 6e-4 * (0.1 + 0.45 * (1 + math.cos(math.pi * (step - 200) / 2800)))
+        lr = 6e-4 * (step / 200)
+        if step >= 200:
+            lr = 6e-4 * (0.1 + 0.45 * (1 + math.cos(math.pi * (step - 200) / 2800)))
         grad_norm = 0.72 + 0.45 * math.exp(-step / 500) + abs(rng.gauss(0, 0.09))
         if step == 1450:
             grad_norm = 4.85
@@ -159,7 +164,9 @@ def seed_all(runs_dir: Path) -> None:
         t = step / 3000
         loss = 10.6 * math.exp(-step / 215) + 2.81 + 0.48 * (1 - t) ** 1.55 + rng.gauss(0, 0.018)
         val_loss = loss + 0.045 + rng.gauss(0, 0.008)
-        lr = 0.02 * (step / 150) if step < 150 else (0.02 if step < 2400 else 0.02 * (1 - (step - 2400) / 600) + 1e-4)
+        lr = 0.02 * min(1.0, step / 150)
+        if step >= 2400:
+            lr = 0.02 * (1 - (step - 2400) / 600) + 1e-4
         grad_norm = 0.54 + 0.25 * math.exp(-step / 400) + abs(rng.gauss(0, 0.045))
         tok_s = 164_200 + rng.gauss(0, 1_500)
         mfu = 47.9 + rng.gauss(0, 0.5)
@@ -370,7 +377,4 @@ def seed_all(runs_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
-    args = parser.parse_args()
-    seed_all(args.runs_dir)
+    main()

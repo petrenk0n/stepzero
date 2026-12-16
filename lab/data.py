@@ -38,7 +38,8 @@ def sketch(doc: str, k: int = 5, size: int = 16) -> frozenset[int]:
     comparing two small sets estimates how much two long texts overlap.
     """
     words = normalize(doc).split()
-    grams = {zlib.crc32(" ".join(words[i : i + k]).encode()) for i in range(max(1, len(words) - k + 1))}
+    starts = range(max(1, len(words) - k + 1))
+    grams = {zlib.crc32(" ".join(words[i : i + k]).encode()) for i in starts}
     return frozenset(sorted(grams)[:size])
 
 
@@ -78,7 +79,8 @@ def quality_problem(doc: str) -> str | None:
 
 
 def clean_corpus(docs: list[str]) -> tuple[list[str], Counter]:
-    """Quality filters, then exact dedup, then near dedup. Returns the kept docs and why others went."""
+    """Quality filters, then exact dedup, then near dedup. Returns the kept docs and why
+    others went."""
     removed: Counter = Counter()
     kept = []
     for doc in docs:
@@ -100,12 +102,20 @@ def drop_overlap(train_docs: list[str], test_docs: list[str]) -> list[str]:
     return [d for d in train_docs if hash(normalize(d)) not in test]
 
 
-SPAM = ["Click here to win a free prize!", "Buy now and save big today!", "Subscribe for more stories!"]
+SPAM = [
+    "Click here to win a free prize!",
+    "Buy now and save big today!",
+    "Subscribe for more stories!",
+]
 FOOTERS = ["Read more stories on our site.", "Posted by admin.", "Share this story with a friend."]
 
 
 def make_dirty_corpus(
-    clean: list[str], seed: int = 0, dup_frac: float = 0.4, junk_frac: float = 0.2, n_viral: int = 200
+    clean: list[str],
+    seed: int = 0,
+    dup_frac: float = 0.4,
+    junk_frac: float = 0.2,
+    n_viral: int = 200,
 ) -> tuple[list[str], Counter]:
     """A corpus the same length as `clean`, built the way a careless scrape goes wrong.
 
@@ -139,7 +149,8 @@ def make_dirty_corpus(
             docs.append(" ".join([rng.choice(SPAM)] * rng.randint(20, 40)))
             made["spam"] += 1
         elif kind == 1:
-            docs.append(" ".join(f"{rng.randrange(16**4):04x} {rng.randrange(10**5)}" for _ in range(60)))
+            cells = (f"{rng.randrange(16**4):04x} {rng.randrange(10**5)}" for _ in range(60))
+            docs.append(" ".join(cells))
             made["number tables"] += 1
         else:
             docs.append(clean[n_unique + i][: rng.randint(30, 100)])

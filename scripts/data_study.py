@@ -1,9 +1,9 @@
-"""Lesson 16: train the same small model on a clean corpus, a dirty one, and the dirty one cleaned."""
+"""Lesson 16: train the same small model on a clean corpus, a dirty one, and the dirty one
+cleaned."""
 
 from __future__ import annotations
 
 import argparse
-import math
 import time
 from pathlib import Path
 
@@ -11,9 +11,10 @@ import numpy as np
 import torch
 
 from lab.data import clean_corpus, make_dirty_corpus
-from lab.model import ModelConfig, Transformer
+from lab.model import ModelConfig, Transformer, pick_device
 from lab.monitor import Monitor
-from scripts.train_m1 import autocast_ctx, pick_device, prepare_token_shard
+from lab.optim import warmup_cosine
+from scripts.train_m1 import autocast_ctx, decode_tokens, prepare_token_shard
 
 VARIANTS = ("clean", "dirty", "cleaned")
 PROMPT = "Once upon a time"
@@ -64,14 +65,20 @@ def main() -> None:
     train_ids = torch.tensor(np.array(ids, dtype=np.int64), device=device)
     val_ids = torch.tensor(val_tokens.astype(np.int64), device=device)
 
-    cfg = ModelConfig(seq_len=args.seq_len, n_layers=4, d_model=256, n_heads=4, n_kv_heads=2, d_ff=704)
+    cfg = ModelConfig(
+        seq_len=args.seq_len, n_layers=4, d_model=256, n_heads=4, n_kv_heads=2, d_ff=704
+    )
     model = Transformer(cfg).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1
+    )
 
     # The same clean, held-out validation windows for every variant.
     n_val = min(64, (len(val_ids) - 1) // args.seq_len)
     val_x = torch.stack([val_ids[i * args.seq_len : (i + 1) * args.seq_len] for i in range(n_val)])
-    val_y = torch.stack([val_ids[i * args.seq_len + 1 : (i + 1) * args.seq_len + 1] for i in range(n_val)])
+    val_y = torch.stack(
+        [val_ids[i * args.seq_len + 1 : (i + 1) * args.seq_len + 1] for i in range(n_val)]
+    )
     offsets = torch.arange(args.seq_len, device=device)
     seen_tokens = args.steps * args.batch_size * args.seq_len
 
@@ -83,7 +90,12 @@ def main() -> None:
             "times_each_token_is_seen": round(seen_tokens / len(train_ids), 2),
         },
         "model": {"params": model.num_params(), "n_layers": cfg.n_layers, "d_model": cfg.d_model},
-        "train": {"steps": args.steps, "batch_size": args.batch_size, "lr": args.lr, "seed": args.seed},
+        "train": {
+            "steps": args.steps,
+            "batch_size": args.batch_size,
+            "lr": args.lr,
+            "seed": args.seed,
+        },
     }
 
     with Monitor(
@@ -93,10 +105,7 @@ def main() -> None:
         tags=["milestone-6", "data", args.variant],
         run_type="pretrain",
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
+        emit = mon.log_text
         emit(
             f"device={device.type} | variant={args.variant} | {len(docs):,} documents "
             f"| {len(train_ids) / 1e6:.2f}M tokens | params={model.num_params() / 1e6:.2f}M"
@@ -119,12 +128,11 @@ def main() -> None:
         val_loss = float("nan")
 
         for step in range(1, args.steps + 1):
-            warmup = max(1, args.steps // 20)
-            progress = (step - warmup) / max(1, args.steps - warmup)
-            lr = args.lr * (step / warmup if step <= warmup else 0.1 + 0.45 * (1 + math.cos(math.pi * progress)))
+            lr = args.lr * warmup_cosine(step, args.steps, warmup_div=20)
             optimizer.param_groups[0]["lr"] = lr
 
-            starts = torch.randint(0, len(train_ids) - args.seq_len - 1, (args.batch_size,), device=device)
+            last = len(train_ids) - args.seq_len - 1
+            starts = torch.randint(0, last, (args.batch_size,), device=device)
             idx = starts[:, None] + offsets
             x, y = train_ids[idx], train_ids[idx + 1]
 
@@ -155,10 +163,13 @@ def main() -> None:
                 mon.log_sample(
                     step=step,
                     prompt=PROMPT,
-                    completion=enc.decode(gen[0, prompt_ids.size(1) :].tolist()),
+                    completion=decode_tokens(enc, gen[0, prompt_ids.size(1) :].tolist()),
                     meta={"variant": args.variant, "val_loss": round(val_loss, 3)},
                 )
-                emit(f"step={step:04d}/{args.steps} | loss={metrics['loss']:.3f} | val={val_loss:.3f}")
+                emit(
+                    f"step={step:04d}/{args.steps} | loss={metrics['loss']:.3f} "
+                    f"| val={val_loss:.3f}"
+                )
             mon.log(step=step, tokens=total_tokens, metrics=metrics)
 
         emit(

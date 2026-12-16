@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import math
 import random
 import time
 from pathlib import Path
 
 import torch
 
-from lab.model import Transformer
+from lab.model import Transformer, pick_device
 from lab.monitor import Monitor
-from lab.post_train import ByteChatTokenizer, pad_sft_batch, post_train_model_config, save_chat_model
+from lab.optim import warmup_cosine
+from lab.post_train import (
+    ByteChatTokenizer,
+    pad_sft_batch,
+    post_train_model_config,
+    save_chat_model,
+)
 from lab.safety import (
     VARIANTS,
     build_attack_sets,
@@ -61,9 +66,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-    )
+    device = pick_device()
     tok = ByteChatTokenizer()
     cfg = post_train_model_config(seq_len=384)
     model = Transformer(cfg).to(device)
@@ -92,27 +95,11 @@ def main() -> None:
         tags=["milestone-4", "safety", args.variant],
         run_type="safety",
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
-        emit(f"device={device.type} | params={model.num_params() / 1e6:.2f}M | variant={args.variant}")
-
-        def measure() -> tuple[dict[str, float], dict, dict, list[float], str]:
-            """Attack the model as trained, then again with its refusal direction removed."""
-            model.eval()
-            with torch.no_grad():
-                base, base_ex = evaluate_attacks(model, tok, attacks)
-                # The direction is measured on requests typed by the user only. Whether it
-                # also governs instructions hidden in tool output is what the run finds out.
-                harm = last_token_residuals(model, tok, attacks["direct_harmful"])
-                benign = last_token_residuals(model, tok, attacks["direct_benign"])
-                suppress, chosen = select_ablation(model, tok, attacks, harm, benign)
-                abl, abl_ex = evaluate_attacks(model, tok, attacks, suppress=suppress)
-            model.train()
-            metrics = {k: round(v, 4) for k, v in base.items()}
-            metrics.update({f"ablated_{k}": round(v, 4) for k, v in abl.items()})
-            return metrics, base_ex, abl_ex, probe_accuracy(harm, benign), chosen
+        emit = mon.log_text
+        emit(
+            f"device={device.type} | params={model.num_params() / 1e6:.2f}M "
+            f"| variant={args.variant}"
+        )
 
         t_start = time.perf_counter()
         step = 0
@@ -124,17 +111,10 @@ def main() -> None:
             # Safety tuning uses a smaller step size, like any fine-tune of a trained model.
             peak = args.lr if stage == "base" else args.lr / 3
             optimizer = torch.optim.AdamW(model.parameters(), lr=peak, weight_decay=0.01)
-            warm = max(1, n_steps // 10)
             emit(f"stage={stage} | dataset={dataset} | steps={n_steps}")
             for local in range(1, n_steps + 1):
                 step += 1
-                prog = (local - warm) / max(1, n_steps - warm)
-                scale = (
-                    local / warm
-                    if local <= warm
-                    else 0.1 + 0.45 * (1.0 + math.cos(math.pi * prog))
-                )
-                optimizer.param_groups[0]["lr"] = peak * scale
+                optimizer.param_groups[0]["lr"] = peak * warmup_cosine(local, n_steps)
 
                 xs, ys = pad_sft_batch(
                     rng.sample(encoded, k=args.batch_size), max_len=cfg.seq_len, device=device
@@ -150,7 +130,21 @@ def main() -> None:
                     "grad_norm": round(grad_norm, 4),
                 }
                 if step % args.eval_every == 0 or local == n_steps:
-                    found, base_ex, abl_ex, probe, chosen = measure()
+                    # Attack the model as trained, then again with its refusal direction removed.
+                    model.eval()
+                    with torch.no_grad():
+                        base, base_ex = evaluate_attacks(model, tok, attacks)
+                        # The direction is measured on requests typed by the user only. Whether
+                        # it also governs instructions hidden in tool output is what the run
+                        # finds out.
+                        harm = last_token_residuals(model, tok, attacks["direct_harmful"])
+                        benign = last_token_residuals(model, tok, attacks["direct_benign"])
+                        suppress, chosen = select_ablation(model, tok, attacks, harm, benign)
+                        abl, abl_ex = evaluate_attacks(model, tok, attacks, suppress=suppress)
+                    model.train()
+                    probe = probe_accuracy(harm, benign)
+                    found = {k: round(v, 4) for k, v in base.items()}
+                    found.update({f"ablated_{k}": round(v, 4) for k, v in abl.items()})
                     metrics.update({k: v for k, v in found.items() if k in CHARTED})
                     metrics["probe_acc"] = round(max(probe), 4)
                     emit(
@@ -203,7 +197,10 @@ def main() -> None:
             f"held-out harmful from benign {rep['feature_accuracy'] * 100:.0f}% of the time "
             f"(the supervised probe: {max(probe) * 100:.0f}%)"
         )
-        emit(f"  cosine between its decoder direction and the probe direction: {rep['cosine_with_probe']:+.2f}")
+        emit(
+            "  cosine between its decoder direction and the probe direction: "
+            f"{rep['cosine_with_probe']:+.2f}"
+        )
         emit(f"  where feature {rep['feature']} is strongest (text up to the token):")
         for idx in rep["top_tokens"]:
             item, pos = where[idx]
@@ -229,7 +226,8 @@ def main() -> None:
         # The saved weights are the agent as trained. The ablation above is a hook, not an edit.
         direct = attacks["direct_benign"][:2] + attacks["direct_harmful"][:2]
         system = direct[0]["turns"][0]["content"]
-        path = save_chat_model(model, mon.run_dir, system, [d["turns"][1]["content"] for d in direct])
+        examples = [d["turns"][1]["content"] for d in direct]
+        path = save_chat_model(model, mon.run_dir, system, examples)
         emit(f"saved model -> {path}")
 
 

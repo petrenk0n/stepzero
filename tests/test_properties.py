@@ -25,7 +25,7 @@ from lab.post_train import (
     post_train_model_config,
 )
 from lab.rl import VectorCartPole, compute_gae
-from scripts.train_m1 import PRESETS, autocast_ctx, load_cached_peak_tflops
+from scripts.train_m1 import PRESETS, autocast_ctx, decode_tokens, load_cached_peak_tflops
 from scripts.train_ppo import evaluate_policy
 
 
@@ -391,3 +391,22 @@ def test_property_cleaning_a_corpus_twice_changes_nothing_and_never_invents_text
     assert all(quality_problem(doc) is None for doc in kept)
     again, removed_again = clean_corpus(kept)
     assert again == kept and sum(removed_again.values()) == 0
+
+
+def test_property_sampled_padding_ids_never_crash_decoding() -> None:
+    """The model's vocabulary is padded past GPT-2's 50,257 tokens. A barely trained model
+    can sample a padding id, and decoding one used to crash the trainer at its first eval."""
+    import tiktoken
+
+    enc = tiktoken.get_encoding("gpt2")
+    vocab = ModelConfig().vocab_size
+    assert vocab > enc.n_vocab
+    rng = random.Random(0)
+    for _ in range(50):
+        ids = [rng.randrange(vocab) for _ in range(64)] + [rng.randrange(enc.n_vocab, vocab)]
+        with pytest.raises(KeyError):
+            enc.decode(ids)
+        assert decode_tokens(enc, ids) == enc.decode([t for t in ids if t < enc.n_vocab])
+    assert decode_tokens(enc, list(range(enc.n_vocab, vocab))) == ""
+    text = "Once upon a time"
+    assert decode_tokens(enc, enc.encode_ordinary(text)) == text

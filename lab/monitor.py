@@ -14,18 +14,6 @@ from pathlib import Path
 from typing import Any
 
 
-def _git_sha() -> str | None:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        return out.strip() or None
-    except Exception:
-        return None
-
-
 def _to_jsonable(obj: Any) -> Any:
     if is_dataclass(obj) and not isinstance(obj, type):
         return asdict(obj)
@@ -63,6 +51,11 @@ class Monitor:
         self.config_path = self.run_dir / "config.json"
 
         self.start_time = time.time()
+        try:
+            git = ["git", "rev-parse", "--short", "HEAD"]
+            sha = subprocess.check_output(git, stderr=subprocess.DEVNULL, text=True).strip()
+        except Exception:  # not a git checkout, or git is not installed
+            sha = ""
         self._meta = {
             "id": self.run_id,
             "name": name,
@@ -71,7 +64,7 @@ class Monitor:
             "tags": tags or [],
             "host": socket.gethostname(),
             "platform": platform.platform(),
-            "git_sha": _git_sha(),
+            "git_sha": sha or None,
             "pid": os.getpid(),
             "created_at": datetime.now(timezone.utc).isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -155,9 +148,11 @@ class Monitor:
         self._samples_fp.flush()
 
     def log_text(self, line: str) -> None:
+        """Append a line to train.log and print it."""
         ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
         self._log_fp.write(f"[{ts}] {line}\n")
         self._log_fp.flush()
+        print(line, flush=True)
 
     def finish(self, status: str = "completed") -> None:
         self._touch_meta(status=status)

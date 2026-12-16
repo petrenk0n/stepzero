@@ -61,14 +61,6 @@ class VectorCartPole:
         self.ep_len.zero_()
         return self.state.clone()
 
-    def _reset_mask(self, mask: torch.Tensor) -> None:
-        n = int(mask.sum().item())
-        if n == 0:
-            return
-        fresh = torch.empty((n, 4), device=self.device).uniform_(-0.05, 0.05, generator=self.rng)
-        self.state[mask] = fresh
-        self.ep_len[mask] = 0
-
     def step(
         self,
         action: torch.Tensor,
@@ -98,8 +90,11 @@ class VectorCartPole:
         done = terminated | truncated
         reward = torch.ones(self.n_envs, device=self.device)
 
-        finished_returns = self.ep_len[done].tolist() if bool(done.any()) else []
-        self._reset_mask(done)
+        finished_returns = self.ep_len[done].tolist()
+        if finished_returns:
+            fresh = torch.empty((len(finished_returns), 4), device=self.device)
+            self.state[done] = fresh.uniform_(-0.05, 0.05, generator=self.rng)
+            self.ep_len[done] = 0
         return (
             self.state.clone(),
             reward,
@@ -129,9 +124,7 @@ class ActorCritic(nn.Module):
             nn.Tanh(),
             nn.Linear(hidden_dim, 1),
         )
-        self._init_orthogonal()
-
-    def _init_orthogonal(self) -> None:
+        # Orthogonal init: gain sqrt(2) for hidden layers, small for the policy head.
         for net, last_std in ((self.actor, 0.01), (self.critic, 1.0)):
             linears = [m for m in net if isinstance(m, nn.Linear)]
             for idx, layer in enumerate(linears):

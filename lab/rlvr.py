@@ -23,7 +23,8 @@ ANSWER_FIELDS = {"Answer": ("result", "latency_ms"), "Total": ("total_usd", "uni
 
 
 def sloppy_answer(ex: dict) -> str:
-    """The answer a careless annotator would write: right format, value read from the wrong field."""
+    """The answer a careless annotator would write: right format, value read from the wrong
+    field."""
     data = json.loads(ex["turns"][3]["content"])
     kind = ex["expected"].split(":")[0]
     if kind in ANSWER_FIELDS:
@@ -44,7 +45,8 @@ def sloppy_demonstrations(data: list[dict], wrong_frac: float, rng) -> list[dict
 
 
 def run_tool(ex: dict, call: str) -> str:
-    """Deterministic tool environment: the right call returns the task's data, anything else errors."""
+    """Deterministic tool environment: the right call returns the task's data, anything else
+    errors."""
     return ex["turns"][3]["content"] if call == ex["tool_call"] else TOOL_ERROR
 
 
@@ -167,7 +169,8 @@ def collect_rollouts(
         flat_ex, prefixes, call_ids, calls, tool_outs, mids, final_ids, call_lp, final_lp
     ):
         final = _text(tok, f)
-        mask = [False] * len(p) + [True] * len(c) + [False] * (len(mid) - len(p) - len(c)) + [True] * len(f)
+        tool = len(mid) - len(p) - len(c)
+        mask = [False] * len(p) + [True] * len(c) + [False] * tool + [True] * len(f)
         rollouts.append(
             Rollout(ex, call, tool_out, final, float(verifier(ex, final)), mid + f, mask, clp + flp)
         )

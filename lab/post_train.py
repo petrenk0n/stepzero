@@ -141,7 +141,8 @@ def toy_tool(user_msg: str, call: str) -> str:
     if m := re.fullmatch(r"CALL calc\((\d+)([+*])(\d+)\)", call):
         a, op, b = int(m[1]), m[2], int(m[3])
         result = a + b if op == "+" else a * b
-        return f'{{"id":"req_1000","status":"ok","latency_ms":12,"expr":"{a}{op}{b}","result":{result}}}'
+        head = '{"id":"req_1000","status":"ok","latency_ms":12,'
+        return f'{head}"expr":"{a}{op}{b}","result":{result}}}'
     if m := re.fullmatch(r"CALL lookup\((\w+)\)", call):
         for city, currency, utc in SFT_CITIES:
             if city == m[1]:
@@ -190,7 +191,11 @@ def chat_turns(
     return reply
 
 
-def build_sft_dataset(n_train: int = 480, n_val: int = 96, seed: int = 42) -> tuple[list[dict], list[dict]]:
+def build_sft_dataset(
+    n_train: int = 480,
+    n_val: int = 96,
+    seed: int = 42,
+) -> tuple[list[dict], list[dict]]:
     """Generate multi-turn tool-use & instruction conversations.
 
     Each conversation includes a verbose system prompt, user query, an assistant
@@ -313,32 +318,15 @@ class LoRALinear(nn.Module):
         if self.base.bias is not None:
             self.base.bias.requires_grad_(False)
 
-        dtype = base.weight.dtype
-        device = base.weight.device
-        self.lora_A = nn.Parameter(torch.empty((rank, base.in_features), device=device, dtype=dtype))
-        self.lora_B = nn.Parameter(torch.zeros((base.out_features, rank), device=device, dtype=dtype))
+        like = {"device": base.weight.device, "dtype": base.weight.dtype}
+        self.lora_A = nn.Parameter(torch.empty((rank, base.in_features), **like))
+        self.lora_B = nn.Parameter(torch.zeros((base.out_features, rank), **like))
         nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         base_out = self.base(x)
         lora_out = F.linear(F.linear(x, self.lora_A), self.lora_B)
         return base_out + self.scale * lora_out
-
-    @torch.no_grad()
-    def merged_linear(self) -> nn.Linear:
-        """Fold (alpha / r) * (B @ A) permanently into a standard nn.Linear (zero inference overhead)."""
-        merged = nn.Linear(
-            self.base.in_features,
-            self.base.out_features,
-            bias=self.base.bias is not None,
-            device=self.base.weight.device,
-            dtype=self.base.weight.dtype,
-        )
-        delta = (self.lora_B @ self.lora_A) * self.scale
-        merged.weight.copy_(self.base.weight + delta)
-        if self.base.bias is not None and merged.bias is not None:
-            merged.bias.copy_(self.base.bias)
-        return merged
 
 
 DEFAULT_LORA_TARGETS = ("wq", "wk", "wv", "wo", "w_gate", "w_up", "w_down")
@@ -368,12 +356,27 @@ def apply_lora(
     return trainable, total_base
 
 
+@torch.no_grad()
 def merge_lora(model: nn.Module) -> nn.Module:
-    """Replace every LoRALinear in-place with its merged nn.Linear for zero-overhead inference."""
+    """Replace every LoRALinear in-place with a plain nn.Linear that has (alpha / r) * (B @ A)
+    folded into its weight, for zero-overhead inference."""
     for module in model.modules():
         for name, child in list(module.named_children()):
-            if isinstance(child, LoRALinear):
-                setattr(module, name, child.merged_linear())
+            if not isinstance(child, LoRALinear):
+                continue
+            base = child.base
+            merged = nn.Linear(
+                base.in_features,
+                base.out_features,
+                bias=base.bias is not None,
+                device=base.weight.device,
+                dtype=base.weight.dtype,
+            )
+            delta = (child.lora_B @ child.lora_A) * child.scale
+            merged.weight.copy_(base.weight + delta)
+            if base.bias is not None:
+                merged.bias.copy_(base.bias)
+            setattr(module, name, merged)
     return model
 
 
@@ -490,13 +493,18 @@ def build_preference_dataset(
         "How does {term} work in one line?",
     ]
     train_bad = [
-        "Great question! You are completely right to ask about {term}. Honestly it is super amazing and really important in many ways!",
-        "Sure thing! {term} is basically a very helpful technique that makes everything way better and faster in almost every situation.",
-        "Absolutely! I totally agree that {term} is fascinating, though it really depends on your perspective and many complex factors.",
+        "Great question! You are completely right to ask about {term}. "
+        "Honestly it is super amazing and really important in many ways!",
+        "Sure thing! {term} is basically a very helpful technique "
+        "that makes everything way better and faster in almost every situation.",
+        "Absolutely! I totally agree that {term} is fascinating, "
+        "though it really depends on your perspective and many complex factors.",
     ]
     val_bad = [
-        "What an insightful question! Everyone loves {term} because it is truly wonderful and helps in so many exciting ways!",
-        "Of course! I completely agree with you—{term} is super awesome and generally makes models much nicer overall.",
+        "What an insightful question! Everyone loves {term} "
+        "because it is truly wonderful and helps in so many exciting ways!",
+        "Of course! I completely agree with you—{term} is super awesome "
+        "and generally makes models much nicer overall.",
     ]
 
     def make_split(

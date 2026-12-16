@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import argparse
 import copy
-import math
 import random
 import time
 from pathlib import Path
 
 import torch
 
-from lab.model import Transformer
+from lab.model import Transformer, pick_device
 from lab.monitor import Monitor
+from lab.optim import warmup_cosine
 from lab.post_train import (
     ByteChatTokenizer,
     build_sft_dataset,
@@ -32,40 +32,6 @@ from lab.rlvr import (
 )
 
 
-def sft_warmup(
-    model: Transformer, tok: ByteChatTokenizer, data: list[dict], steps: int, rng: random.Random
-) -> None:
-    """Supervised warm start on imperfect demonstrations, so RL has mistakes to fix."""
-    device = next(model.parameters()).device
-    encoded = [tok.encode_conversation(ex["turns"]) for ex in data]
-    opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
-    warm = max(1, steps // 10)
-    for step in range(1, steps + 1):
-        # Linear warmup, then cosine decay to 10% (the same schedule as scripts/train_sft.py).
-        prog = (step - warm) / max(1, steps - warm)
-        scale = step / warm if step <= warm else 0.1 + 0.45 * (1.0 + math.cos(math.pi * prog))
-        opt.param_groups[0]["lr"] = 3e-3 * scale
-        xs, ys = pad_sft_batch(rng.sample(encoded, k=32), max_len=model.cfg.seq_len, device=device)
-        opt.zero_grad(set_to_none=True)
-        _, loss = model(xs, ys)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
-
-
-@torch.no_grad()
-def evaluate(model: Transformer, tok: ByteChatTokenizer, val: list[dict], verifier) -> dict:
-    """One greedy episode per held-out task, scored by the real verifier and the training one."""
-    episodes = [g[0] for g in collect_rollouts(model, tok, val, 1, verifier, temperature=0.0)]
-    n = len(episodes)
-    return {
-        "pass_at_1": sum(verify_strict(r.ex, r.final) for r in episodes) / n,
-        "verifier_reward": sum(r.reward for r in episodes) / n,
-        "tool_ok": sum(r.call == r.ex["tool_call"] for r in episodes) / n,
-        "episodes": episodes,
-    }
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description="StepZero Lesson 13: GRPO with a verifiable reward")
     p.add_argument("--name", type=str, default="m4-grpo")
@@ -79,11 +45,17 @@ def main() -> None:
     )
     p.add_argument("--tasks-per-update", type=int, default=16)
     p.add_argument("--group-size", type=int, default=8)
-    p.add_argument("--epochs", type=int, default=2, help="Gradient passes over each batch of rollouts")
+    p.add_argument(
+        "--epochs", type=int, default=2, help="Gradient passes over each batch of rollouts"
+    )
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--clip-eps", type=float, default=0.2)
-    p.add_argument("--beta", type=float, default=0.04, help="KL penalty toward the warm-start policy")
-    p.add_argument("--no-baseline", action="store_true", help="Use raw rewards instead of group advantages")
+    p.add_argument(
+        "--beta", type=float, default=0.04, help="KL penalty toward the warm-start policy"
+    )
+    p.add_argument(
+        "--no-baseline", action="store_true", help="Use raw rewards instead of group advantages"
+    )
     p.add_argument("--verifier", type=str, default="strict", choices=list(VERIFIERS))
     p.add_argument(
         "--sampler-precision",
@@ -99,9 +71,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-    )
+    device = pick_device()
     tok = ByteChatTokenizer()
     verifier = VERIFIERS[args.verifier]
     train_data, val_data = build_sft_dataset(n_train=960, n_val=48, seed=args.seed)
@@ -132,26 +102,40 @@ def main() -> None:
     with Monitor(
         name=args.name, config=run_config, runs_dir=args.runs_dir, tags=tags, run_type="rlvr"
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
+        emit = mon.log_text
         emit(
-            f"device={device.type} | params={model.num_params() / 1e6:.2f}M | verifier={args.verifier} "
-            f"| group_size={args.group_size} | group_baseline={not args.no_baseline}"
+            f"device={device.type} | params={model.num_params() / 1e6:.2f}M "
+            f"| verifier={args.verifier} | group_size={args.group_size} "
+            f"| group_baseline={not args.no_baseline}"
         )
+        # Supervised warm start on imperfect demonstrations, so RL has mistakes to fix.
         demos = sloppy_demonstrations(train_data, args.sloppy_frac, rng)
-        sft_warmup(model, tok, demos, args.warmup_steps, rng)
+        encoded = [tok.encode_conversation(ex["turns"]) for ex in demos]
+        warm_opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
+        for step in range(1, args.warmup_steps + 1):
+            warm_opt.param_groups[0]["lr"] = 3e-3 * warmup_cosine(step, args.warmup_steps)
+            xs, ys = pad_sft_batch(rng.sample(encoded, k=32), max_len=cfg.seq_len, device=device)
+            warm_opt.zero_grad(set_to_none=True)
+            _, loss = model(xs, ys)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            warm_opt.step()
         ref_model = copy.deepcopy(model).eval().requires_grad_(False)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
 
         def log_eval(step: int, metrics: dict[str, float]) -> None:
-            ev = evaluate(model, tok, val_data, verifier)
-            metrics["pass_at_1"] = round(ev["pass_at_1"], 4)
-            metrics["tool_call_acc"] = round(ev["tool_ok"], 4)
+            # One greedy episode per held-out task, scored by the real verifier and the
+            # training one.
+            groups = collect_rollouts(model, tok, val_data, 1, verifier, temperature=0.0)
+            eps = [g[0] for g in groups]
+            pass_at_1 = sum(verify_strict(r.ex, r.final) for r in eps) / len(eps)
+            tool_ok = sum(r.call == r.ex["tool_call"] for r in eps) / len(eps)
+            reward = sum(r.reward for r in eps) / len(eps)
+            metrics["pass_at_1"] = round(pass_at_1, 4)
+            metrics["tool_call_acc"] = round(tool_ok, 4)
             if args.verifier != "strict":
-                metrics["verifier_reward_eval"] = round(ev["verifier_reward"], 4)
-            ep = ev["episodes"][step % len(ev["episodes"])]
+                metrics["verifier_reward_eval"] = round(reward, 4)
+            ep = eps[step % len(eps)]
             turns = [dict(t, masked=True) for t in ep.ex["turns"][:2]] + [
                 {"role": "assistant", "content": ep.call or "(empty)", "tool_call": ep.call},
                 {"role": "tool", "content": ep.tool_out, "masked": True},
@@ -166,9 +150,9 @@ def main() -> None:
                 meta={"expected": ep.ex["expected"], "verifier": args.verifier},
             )
             emit(
-                f"upd={step:03d}/{args.updates} | pass@1={ev['pass_at_1'] * 100:5.1f}% "
-                f"| tool_call_acc={ev['tool_ok'] * 100:5.1f}% "
-                f"| verifier_reward(eval)={ev['verifier_reward']:.3f}"
+                f"upd={step:03d}/{args.updates} | pass@1={pass_at_1 * 100:5.1f}% "
+                f"| tool_call_acc={tool_ok * 100:5.1f}% "
+                f"| verifier_reward(eval)={reward:.3f}"
             )
 
         warm: dict[str, float] = {}

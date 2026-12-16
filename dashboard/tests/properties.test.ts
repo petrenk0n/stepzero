@@ -51,6 +51,10 @@ describe("dashboard server security properties", () => {
       "127.0.0.1.nip.io:8080",
       "192.168.1.99:8080",
       "evil.local",
+      "[localhost",
+      "[localhost]x.attacker.example",
+      "[]",
+      "",
     ];
     for (const host of evilHosts) {
       const res = await fetch(`${baseUrl}/api/runs`, { headers: { Host: host } });
@@ -110,7 +114,7 @@ describe("dashboard server security properties", () => {
   });
 
   test("blocks path traversal on /api/source and /api/runs DELETE", async () => {
-    for (const bad of ["../etc/passwd", "server.ts", "../../README.md", ""]) {
+    for (const bad of ["../etc/passwd", "server.ts", "../../README.md", "", "toString"]) {
       const res = await fetch(`${baseUrl}/api/source?kind=${encodeURIComponent(bad)}`);
       expect(res.status).toBe(404);
     }
@@ -171,6 +175,9 @@ describe("dashboard server security properties", () => {
       { kind: "train_m1", n_loops: "3 --no-save" },
       { kind: "train_m1", n_streams: 0 },
       { kind: "train_everything" },
+      // Names every object inherits must not pass as a job kind.
+      { kind: "toString" },
+      { kind: "constructor" },
     ];
     for (const body of bad) {
       const res = await post(body);

@@ -13,17 +13,26 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from lab.model import ModelConfig, Transformer, save_model
+from lab.model import ModelConfig, Transformer, device_name, pick_device, save_model
 from lab.monitor import Monitor
 from lab.optim import build_optimizers
 
 PRESETS: dict[str, dict[str, int]] = {
     # ~28.8M params: laptops, Apple Silicon MPS, 8-16 GB GPUs
-    "tiny": dict(n_layers=6, d_model=384, n_heads=6, n_kv_heads=2, d_ff=1024, seq_len=512, batch_size=8, grad_accum=4),
+    "tiny": dict(
+        n_layers=6, d_model=384, n_heads=6, n_kv_heads=2, d_ff=1024,
+        seq_len=512, batch_size=8, grad_accum=4,
+    ),
     # ~114M params: RTX 3090 / 4090 / 5090 (24-32 GB VRAM)
-    "small": dict(n_layers=12, d_model=768, n_heads=12, n_kv_heads=4, d_ff=2048, seq_len=1024, batch_size=16, grad_accum=4),
+    "small": dict(
+        n_layers=12, d_model=768, n_heads=12, n_kv_heads=4, d_ff=2048,
+        seq_len=1024, batch_size=16, grad_accum=4,
+    ),
     # ~277M params: 32-80 GB GPUs (RTX 5090 / A100 / H100)
-    "medium": dict(n_layers=20, d_model=1024, n_heads=16, n_kv_heads=4, d_ff=2816, seq_len=1024, batch_size=8, grad_accum=8),
+    "medium": dict(
+        n_layers=20, d_model=1024, n_heads=16, n_kv_heads=4, d_ff=2816,
+        seq_len=1024, batch_size=8, grad_accum=8,
+    ),
 }
 
 
@@ -38,14 +47,6 @@ def load_cached_peak_tflops(runs_dir: Path, device_name: str) -> float | None:
     except Exception:
         return None
     return None
-
-
-def pick_device() -> torch.device:
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
 
 
 def get_lr_mult(step: int, total_steps: int, warmup_steps: int, schedule: str) -> float:
@@ -72,35 +73,20 @@ def prepare_token_shard(data_dir: Path, dataset: str, max_tokens: int) -> tuple[
     if train_bin.exists() and val_bin.exists():
         return train_bin, val_bin
 
+    from datasets import load_dataset
+
     enc = tiktoken.get_encoding("gpt2")
     eot = enc._special_tokens["<|endoftext|>"]
-
+    source = {
+        "fineweb-edu": dict(path="HuggingFaceFW/fineweb-edu", name="sample-10BT"),
+        "tinystories": dict(path="roneneldan/TinyStories"),
+    }[dataset]
     tokens: list[int] = []
-    if dataset == "fineweb-edu":
-        from datasets import load_dataset
-
-        ds = load_dataset(
-            "HuggingFaceFW/fineweb-edu",
-            name="sample-10BT",
-            split="train",
-            streaming=True,
-        )
-        for row in ds:
-            tokens.extend(enc.encode_ordinary(row["text"]))
-            tokens.append(eot)
-            if len(tokens) >= max_tokens:
-                break
-    elif dataset == "tinystories":
-        from datasets import load_dataset
-
-        ds = load_dataset("roneneldan/TinyStories", split="train", streaming=True)
-        for row in ds:
-            tokens.extend(enc.encode_ordinary(row["text"]))
-            tokens.append(eot)
-            if len(tokens) >= max_tokens:
-                break
-    else:
-        raise ValueError(f"Unknown dataset: {dataset}")
+    for row in load_dataset(**source, split="train", streaming=True):
+        tokens.extend(enc.encode_ordinary(row["text"]))
+        tokens.append(eot)
+        if len(tokens) >= max_tokens:
+            break
 
     arr = np.array(tokens[:max_tokens], dtype=np.uint16)
     val_size = min(1_000_000, max(65_536, len(arr) // 20))
@@ -144,30 +130,19 @@ def autocast_ctx(device: torch.device):
     return nullcontext()
 
 
-@torch.no_grad()
-def eval_val_loss(
-    model: Transformer,
-    val_loader: MemmapLoader,
-    device: torch.device,
-    batches: int = 16,
-) -> float:
-    model.eval()
-    val_loader.pos = 0
-    losses = []
-    for _ in range(batches):
-        x, y = val_loader.next_batch(device)
-        with autocast_ctx(device):
-            _, loss = model(x, targets=y)
-        losses.append(loss.item())
-    model.train()
-    return sum(losses) / len(losses)
+def decode_tokens(enc: tiktoken.Encoding, ids: list[int]) -> str:
+    """Decode sampled GPT-2 token ids. The model's vocabulary is padded from 50,257 to
+    50,304 and a barely trained model can sample a padding id, which tiktoken cannot
+    decode, so those are dropped."""
+    return enc.decode([t for t in ids if t < enc.n_vocab])
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="StepZero Milestone 1 scratch Transformer trainer")
     p.add_argument("--preset", type=str, default="small", choices=list(PRESETS.keys()))
     p.add_argument("--name", type=str, default=None)
-    p.add_argument("--dataset", type=str, default="fineweb-edu", choices=["fineweb-edu", "tinystories"])
+    corpora = ["fineweb-edu", "tinystories"]
+    p.add_argument("--dataset", type=str, default="fineweb-edu", choices=corpora)
     p.add_argument("--shard-tokens", type=int, default=15_000_000)
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--warmup", type=int, default=25)
@@ -186,9 +161,24 @@ def main() -> None:
     p.add_argument("--aux-loss-coef", type=float, default=0.01)
     p.add_argument("--attn-type", type=str, default="gqa", choices=["gqa", "mla"])
     p.add_argument("--kv-lora-rank", type=int, default=128)
-    p.add_argument("--local-window", type=int, default=0, help="Local layers see only this many tokens (0 = all global)")
-    p.add_argument("--global-every", type=int, default=3, help="With --local-window, every Nth layer stays global")
-    p.add_argument("--n-loops", type=int, default=1, help="Run the middle blocks this many times with shared weights")
+    p.add_argument(
+        "--local-window",
+        type=int,
+        default=0,
+        help="Local layers see only this many tokens (0 = all global)",
+    )
+    p.add_argument(
+        "--global-every",
+        type=int,
+        default=3,
+        help="With --local-window, every Nth layer stays global",
+    )
+    p.add_argument(
+        "--n-loops",
+        type=int,
+        default=1,
+        help="Run the middle blocks this many times with shared weights",
+    )
     p.add_argument("--n-streams", type=int, default=1, help="Number of residual streams")
     p.add_argument("--optim", type=str, default="adamw", choices=["adamw", "muon"])
     p.add_argument("--lr", type=float, default=6e-4)
@@ -200,7 +190,8 @@ def main() -> None:
         "--peak-tflops",
         type=float,
         default=None,
-        help="Measured peak TFLOPS for MFU (auto-loaded from runs/.gpu_peak_tflops.json after bench_gpu.py)",
+        help="Measured peak TFLOPS for MFU "
+        "(auto-loaded from runs/.gpu_peak_tflops.json after bench_gpu.py)",
     )
     p.add_argument(
         "--save",
@@ -279,7 +270,11 @@ def main() -> None:
     }
 
     newer_arch = cfg.local_window > 0 or cfg.n_loops > 1 or cfg.n_streams > 1
-    milestone = "milestone-6" if newer_arch else "milestone-2" if (cfg.n_experts > 1 or cfg.attn_type == "mla") else "milestone-1"
+    milestone = "milestone-1"
+    if newer_arch:
+        milestone = "milestone-6"
+    elif cfg.n_experts > 1 or cfg.attn_type == "mla":
+        milestone = "milestone-2"
     tags = [milestone, args.preset, args.optim, args.dataset]
     if cfg.local_window > 0:
         tags.append(f"local-{cfg.local_window}")
@@ -302,15 +297,8 @@ def main() -> None:
         run_type="pretrain",
         wandb_project=args.wandb_project,
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
-        gpu_name = (
-            torch.cuda.get_device_name(0)
-            if device.type == "cuda"
-            else ("Apple Silicon (MPS)" if device.type == "mps" else "CPU")
-        )
+        emit = mon.log_text
+        gpu_name = device_name(device)
         peak_tflops = args.peak_tflops or load_cached_peak_tflops(args.runs_dir, gpu_name)
         emit(
             f"device={gpu_name} | params={n_params / 1e6:.2f}M"
@@ -326,7 +314,8 @@ def main() -> None:
         train_bin, val_bin = prepare_token_shard(args.data_dir, args.dataset, args.shard_tokens)
         train_loader = MemmapLoader(train_bin, args.batch_size, args.seq_len)
         val_loader = MemmapLoader(val_bin, args.batch_size, args.seq_len)
-        emit(f"shard ready: train={len(train_loader.data):,} tok | val={len(val_loader.data):,} tok")
+        n_train, n_val = len(train_loader.data), len(val_loader.data)
+        emit(f"shard ready: train={n_train:,} tok | val={n_val:,} tok")
 
         optimizers = build_optimizers(
             raw_model,
@@ -345,7 +334,7 @@ def main() -> None:
 
         enc = tiktoken.get_encoding("gpt2")
         prompt_text = "The architecture of modern transformers relies on"
-        prompt_ids = torch.tensor([enc.encode_ordinary(prompt_text)], dtype=torch.long, device=device)
+        prompt_ids = torch.tensor([enc.encode_ordinary(prompt_text)], device=device)
 
         total_tokens = 0
         t_window = time.perf_counter()
@@ -367,7 +356,8 @@ def main() -> None:
                 scaled.backward()
                 loss_accum += loss.item() / args.grad_accum
 
-            grad_norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), args.grad_clip).item()
+            params = raw_model.parameters()
+            grad_norm = torch.nn.utils.clip_grad_norm_(params, args.grad_clip).item()
             for opt in optimizers:
                 opt.step()
 
@@ -379,14 +369,15 @@ def main() -> None:
                     torch.cuda.synchronize()
                 elif device.type == "mps":
                     torch.mps.synchronize()
-                dt = max(1e-6, time.perf_counter() - t_window)
-                tok_s = window_tokens / dt
-                mfu = (tok_s * flops_per_tok) / (peak_tflops * 1e12) * 100.0 if peak_tflops else None
-                vram_gb = (
-                    torch.cuda.max_memory_allocated() / 1024**3
-                    if device.type == "cuda"
-                    else (torch.mps.current_allocated_memory() / 1024**3 if device.type == "mps" else 0.0)
-                )
+                tok_s = window_tokens / (time.perf_counter() - t_window)
+                mfu = None
+                if peak_tflops:
+                    mfu = (tok_s * flops_per_tok) / (peak_tflops * 1e12) * 100.0
+                vram_gb = 0.0
+                if device.type == "cuda":
+                    vram_gb = torch.cuda.max_memory_allocated() / 1024**3
+                elif device.type == "mps":
+                    vram_gb = torch.mps.current_allocated_memory() / 1024**3
 
                 metrics: dict[str, float] = {
                     "loss": round(loss_accum, 4),
@@ -400,25 +391,36 @@ def main() -> None:
                 if cfg.n_experts > 1 and raw_model.last_aux_loss is not None:
                     metrics["aux_loss"] = round(float(raw_model.last_aux_loss.item()), 4)
                 if cfg.n_experts > 1 and raw_model.last_max_expert_load is not None:
-                    metrics["expert_max_load"] = round(float(raw_model.last_max_expert_load.item()), 4)
+                    max_load = float(raw_model.last_max_expert_load.item())
+                    metrics["expert_max_load"] = round(max_load, 4)
 
                 if raw_model.loop_gate is not None:
                     # 0 means later passes are ignored; it grows as the model starts using them
                     metrics["loop_gate"] = round(float(raw_model.loop_gate.abs().mean().item()), 4)
                 if cfg.n_streams > 1:
-                    # Share of each stream that comes from the other streams, averaged over sublayers
+                    # Share of each stream that comes from the other streams, averaged over
+                    # sublayers.
                     with torch.no_grad():
                         mixes = [m for b in raw_model.blocks for m in (b.mix_attn, b.mix_mlp)]
                         off_diag = [1.0 - m.weights()[2].diagonal().mean().item() for m in mixes]
                     metrics["stream_mixing"] = round(sum(off_diag) / len(off_diag), 4)
 
                 if step % args.eval_every == 0 or step == args.steps:
-                    val_loss = eval_val_loss(raw_model, val_loader, device)
+                    raw_model.eval()
+                    val_loader.pos = 0
+                    losses = []
+                    with torch.no_grad(), autocast_ctx(device):
+                        for _ in range(16):
+                            _, v = raw_model(*val_loader.next_batch(device))
+                            losses.append(v.item())
+                    val_loss = sum(losses) / len(losses)
                     metrics["val_loss"] = round(val_loss, 4)
 
                     with autocast_ctx(device):
-                        gen = raw_model.generate(prompt_ids, max_new_tokens=64, temperature=0.8, top_p=0.9)
-                    completion = enc.decode(gen[0, prompt_ids.size(1) :].tolist())
+                        gen = raw_model.generate(
+                            prompt_ids, max_new_tokens=64, temperature=0.8, top_p=0.9
+                        )
+                    completion = decode_tokens(enc, gen[0, prompt_ids.size(1) :].tolist())
                     mon.log_sample(
                         step=step,
                         prompt=prompt_text,

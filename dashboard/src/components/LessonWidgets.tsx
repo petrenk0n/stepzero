@@ -1250,15 +1250,6 @@ const TrainingStepLabWidget = memo(function TrainingStepLabWidget() {
 
 const RAW_SINGULAR_VALS = [1.0, 0.42, 0.24, 0.14, 0.08, 0.04];
 
-function newtonSchulzScalar(s: number, steps: number): number {
-  let x = s;
-  for (let i = 0; i < steps; i++) {
-    const x2 = x * x;
-    x = 3.4445 * x - 4.775 * x * x2 + 2.0315 * x * x2 * x2;
-  }
-  return Math.max(0, Math.min(1.4, x));
-}
-
 const LrScheduleLabWidget = memo(function LrScheduleLabWidget() {
   const [totalSteps, setTotalSteps] = useState(1000);
   const [warmupSteps, setWarmupSteps] = useState(100);
@@ -1293,8 +1284,18 @@ const LrScheduleLabWidget = memo(function LrScheduleLabWidget() {
     return { wsdPts: wsd.join(" "), cosPts: cos.join(" ") };
   }, [totalSteps, warmupSteps]);
 
+  // The Newton-Schulz quintic applied to each singular value, as lab/optim.py applies it to
+  // a whole matrix.
   const nsVals = useMemo(
-    () => RAW_SINGULAR_VALS.map((s) => newtonSchulzScalar(s, nsSteps)),
+    () =>
+      RAW_SINGULAR_VALS.map((s) => {
+        let x = s;
+        for (let i = 0; i < nsSteps; i++) {
+          const x2 = x * x;
+          x = 3.4445 * x - 4.775 * x * x2 + 2.0315 * x * x2 * x2;
+        }
+        return Math.max(0, Math.min(1.4, x));
+      }),
     [nsSteps],
   );
 
@@ -2267,17 +2268,6 @@ const SafetyLayersWidget = memo(function SafetyLayersWidget() {
   );
 });
 
-// Small seeded generator so simulated widgets draw the same thing on every render.
-function seededRandom(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 const SpecDecodeWidget = memo(function SpecDecodeWidget() {
   const [accept, setAccept] = useState(0.8);
   const [draftLen, setDraftLen] = useState(4);
@@ -2492,7 +2482,14 @@ const MoeBiasBalanceWidget = memo(function MoeBiasBalanceWidget() {
   const tokens = 512;
 
   const history = useMemo(() => {
-    const rand = seededRandom(7);
+    // Small seeded generator (mulberry32) so the widget draws the same thing on every render.
+    let seed = 7;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
     // Some experts start out more attractive to the router than others.
     const base = [1.2, 0.6, 0.3, 0.1, 0, -0.2, -0.4, -0.7];
     const bias = new Array(experts).fill(0);
@@ -2840,13 +2837,6 @@ const SCRAPED_DOCS: { label: string; text: string }[] = [
   { label: "Cut-off story", text: "Tom had a blue kite. It went up, up" },
 ];
 
-function wordGrams(text: string, k = 3): Set<string> {
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-  const grams = new Set<string>();
-  for (let i = 0; i + k <= words.length; i++) grams.add(words.slice(i, i + k).join(" "));
-  return grams;
-}
-
 const DataCleanWidget = memo(function DataCleanWidget() {
   const [minLen, setMinLen] = useState(120);
   const [minLetters, setMinLetters] = useState(0.8);
@@ -2865,7 +2855,10 @@ const DataCleanWidget = memo(function DataCleanWidget() {
       else if (letters < minLetters) reason = "not prose";
       else if (unique < minUnique) reason = "repetitive";
       else {
-        const grams = wordGrams(text);
+        // Every run of three consecutive words; two documents are compared by the share in common.
+        const split = text.toLowerCase().split(/\s+/).filter(Boolean);
+        const grams = new Set<string>();
+        for (let i = 0; i + 3 <= split.length; i++) grams.add(split.slice(i, i + 3).join(" "));
         let best = 0;
         for (const other of kept) {
           const shared = [...grams].filter((g) => other.has(g)).length;

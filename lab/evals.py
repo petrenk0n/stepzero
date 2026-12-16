@@ -40,7 +40,10 @@ def build_arithmetic_splits(
     random.Random(seed).shuffle(problems)
     assert n_train + n_public + n_fresh <= len(problems)
     items = [
-        {"question": f"What is {a} {op} {b}?", "expected": f"Answer: {a + b if op == '+' else a - b}"}
+        {
+            "question": f"What is {a} {op} {b}?",
+            "expected": f"Answer: {a + b if op == '+' else a - b}",
+        }
         for a, op, b in problems[: n_train + n_public + n_fresh]
     ]
     return items[:n_train], items[n_train : n_train + n_public], items[n_train + n_public :]

@@ -14,14 +14,12 @@ from lab.monitor import Monitor
 from lab.rl import ActorCritic, PPOConfig, VectorCartPole, compute_gae, ppo_update
 
 
-def pick_rl_device() -> torch.device:
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
-
-
 @torch.no_grad()
-def evaluate_policy(model: ActorCritic, device: torch.device, episodes: int = 16) -> tuple[float, float]:
+def evaluate_policy(
+    model: ActorCritic,
+    device: torch.device,
+    episodes: int = 16,
+) -> tuple[float, float]:
     """Run deterministic (greedy) evaluation episodes and return (mean_return, pass_at_1).
 
     Records only each environment's first completed episode so early failures cannot
@@ -69,7 +67,7 @@ def main() -> None:
     args = p.parse_args()
 
     torch.manual_seed(args.seed)
-    device = pick_rl_device()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg = PPOConfig(
         n_envs=args.n_envs,
         rollout_steps=args.rollout_steps,
@@ -101,10 +99,7 @@ def main() -> None:
         tags=tags,
         run_type="ppo",
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
+        emit = mon.log_text
         obs = env.reset_all()
         recent_returns: deque[int] = deque(maxlen=100)
         total_env_steps = 0
@@ -124,8 +119,7 @@ def main() -> None:
 
         for update in range(1, args.updates + 1):
             t_upd = time.perf_counter()
-            frac = 1.0 - (update - 1) / max(1, args.updates)
-            optimizer.param_groups[0]["lr"] = cfg.lr * frac
+            optimizer.param_groups[0]["lr"] = cfg.lr * (1.0 - (update - 1) / args.updates)
 
             for t in range(cfg.rollout_steps):
                 buf_obs[t] = obs
@@ -165,8 +159,7 @@ def main() -> None:
             )
 
             mean_ret = sum(recent_returns) / len(recent_returns) if recent_returns else 0.0
-            dt = max(1e-6, time.perf_counter() - t_upd)
-            steps_per_sec = (cfg.n_envs * cfg.rollout_steps) / dt
+            steps_per_sec = cfg.n_envs * cfg.rollout_steps / (time.perf_counter() - t_upd)
 
             metrics: dict[str, float] = {
                 "reward": round(mean_ret / VectorCartPole.MAX_STEPS, 4),
@@ -191,7 +184,8 @@ def main() -> None:
                 )
                 mon.log_sample(
                     step=update,
-                    prompt=f"CartPole-v1 greedy eval (16 parallel envs, update {update}/{args.updates})",
+                    prompt="CartPole-v1 greedy eval "
+                    f"(16 parallel envs, update {update}/{args.updates})",
                     completion=(
                         f"{status_text}: mean episode return = {eval_ret:.1f} / 500 "
                         f"| solved rate = {solved_rate * 100:.0f}% "

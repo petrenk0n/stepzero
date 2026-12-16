@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 
@@ -64,6 +66,16 @@ class Muon(torch.optim.Optimizer):
                     p.mul_(1.0 - lr * wd)
                 p.add_(update.to(p.dtype), alpha=-lr * scale)
         return loss
+
+
+def warmup_cosine(step: int, steps: int, warmup_div: int = 10) -> float:
+    """Learning-rate multiplier for step 1..steps: linear warmup over the first
+    steps / warmup_div steps, then cosine decay from 1.0 to 0.1."""
+    warmup = max(1, steps // warmup_div)
+    if step <= warmup:
+        return step / warmup
+    progress = (step - warmup) / max(1, steps - warmup)
+    return 0.1 + 0.45 * (1.0 + math.cos(math.pi * progress))
 
 
 GATE_LR_MULT = 30.0  # stream-mixing weights and loop gates train this much faster than weights

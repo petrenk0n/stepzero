@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import math
 import random
 import time
 from pathlib import Path
 
 import torch
 
-from lab.model import Transformer
+from lab.model import Transformer, pick_device
 from lab.monitor import Monitor
+from lab.optim import warmup_cosine
 from lab.post_train import (
     ByteChatTokenizer,
     build_sft_dataset,
@@ -22,53 +22,15 @@ from lab.post_train import (
 )
 
 
-def pick_device() -> torch.device:
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
-
-@torch.no_grad()
-def evaluate_sft(
-    model: Transformer,
-    tok: ByteChatTokenizer,
-    val_examples: list[dict],
-    max_len: int,
-    device: torch.device,
-    n_gen: int = 16,
-) -> tuple[float, float, list[dict]]:
-    """Evaluate strictly on assistant tokens (always masked -100) + greedy exact match."""
-    model.eval()
-    encoded = [tok.encode_conversation(ex["turns"], mask_non_assistant=True) for ex in val_examples]
-    losses: list[float] = []
-    for i in range(0, len(encoded), 32):
-        xs, ys = pad_sft_batch(encoded[i : i + 32], max_len=max_len, device=device)
-        _, loss = model(xs, ys)
-        assert loss is not None
-        losses.append(float(loss.item()))
-
-    exact = 0
-    samples: list[dict] = []
-    for ex in val_examples[:n_gen]:
-        pred = generate_reply(model, tok, ex["eval_prefix"], device=device, max_new_tokens=32)
-        ok = pred == ex["expected"]
-        exact += int(ok)
-        if len(samples) < 2:
-            samples.append({"ex": ex, "pred": pred, "ok": ok})
-
-    model.train()
-    return sum(losses) / max(1, len(losses)), exact / max(1, min(n_gen, len(val_examples))), samples
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description="StepZero Lesson 11: SFT with -100 loss masking")
     p.add_argument("--name", type=str, default="m4-sft-masked")
     p.add_argument("--steps", type=int, default=280)
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=3e-3)
-    p.add_argument("--no-mask-prompt", action="store_true", help="Compute loss on ALL tokens (ablation)")
+    p.add_argument(
+        "--no-mask-prompt", action="store_true", help="Compute loss on ALL tokens (ablation)"
+    )
     p.add_argument("--eval-every", type=int, default=20)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--runs-dir", type=Path, default=Path("runs"))
@@ -84,10 +46,12 @@ def main() -> None:
     train_encoded = [
         tok.encode_conversation(ex["turns"], mask_non_assistant=mask_prompt) for ex in train_data
     ]
+    # Validation always masks the prompt, so its loss covers assistant tokens only.
+    val_encoded = [tok.encode_conversation(ex["turns"], mask_non_assistant=True) for ex in val_data]
 
     total_tgt = sum(len(y) for _, y in train_encoded)
     masked_tgt = sum(1 for _, y in train_encoded for t in y if t == -100)
-    mask_frac = masked_tgt / max(1, total_tgt)
+    mask_frac = masked_tgt / total_tgt
 
     cfg = post_train_model_config(seq_len=384)
     model = Transformer(cfg).to(device)
@@ -115,10 +79,7 @@ def main() -> None:
         tags=tags,
         run_type="sft",
     ) as mon:
-        def emit(msg: str) -> None:
-            mon.log_text(msg)
-            print(msg, flush=True)
-
+        emit = mon.log_text
         emit(
             f"device={device.type} | params={model.num_params() / 1e6:.2f}M "
             f"| mask_prompt={mask_prompt} | masked_tokens={mask_frac * 100:.1f}% "
@@ -130,28 +91,21 @@ def main() -> None:
 
         for step in range(1, args.steps + 1):
             t0 = time.perf_counter()
-            # Linear warmup + cosine decay
-            warmup = max(1, args.steps // 10)
-            if step <= warmup:
-                lr = args.lr * (step / warmup)
-            else:
-                prog = (step - warmup) / max(1, args.steps - warmup)
-                lr = args.lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * prog)))
+            lr = args.lr * warmup_cosine(step, args.steps)
             optimizer.param_groups[0]["lr"] = lr
 
-            batch = rng.sample(train_encoded, k=min(args.batch_size, len(train_encoded)))
+            batch = rng.sample(train_encoded, k=args.batch_size)
             xs, ys = pad_sft_batch(batch, max_len=cfg.seq_len, device=device)
 
             optimizer.zero_grad(set_to_none=True)
             _, loss = model(xs, ys)
-            assert loss is not None
             loss.backward()
             grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
             optimizer.step()
 
             step_tokens = int(xs.numel())
             total_tokens += step_tokens
-            tok_per_sec = step_tokens / max(1e-6, time.perf_counter() - t0)
+            tok_per_sec = step_tokens / (time.perf_counter() - t0)
 
             metrics: dict[str, float] = {
                 "loss": round(float(loss.item()), 4),
@@ -162,33 +116,44 @@ def main() -> None:
             }
 
             if step == 1 or step % args.eval_every == 0 or step == args.steps:
-                val_loss, acc, samples = evaluate_sft(model, tok, val_data, cfg.seq_len, device)
+                model.eval()
+                with torch.no_grad():
+                    losses = []
+                    for i in range(0, len(val_encoded), 32):
+                        batch = val_encoded[i : i + 32]
+                        _, v = model(*pad_sft_batch(batch, max_len=cfg.seq_len, device=device))
+                        losses.append(float(v.item()))
+                    # Greedy exact match on the first 16 validation tasks.
+                    preds = [
+                        generate_reply(model, tok, ex["eval_prefix"], device, max_new_tokens=32)
+                        for ex in val_data[:16]
+                    ]
+                model.train()
+                val_loss = sum(losses) / len(losses)
+                acc = sum(p == ex["expected"] for p, ex in zip(preds, val_data)) / len(preds)
                 metrics["val_loss"] = round(val_loss, 4)
                 metrics["pass_at_1"] = round(acc, 4)
 
-                sample = samples[0]
-                ex = sample["ex"]
-                rollout_turns = [
-                    {
+                ex, pred = val_data[0], preds[0]
+                rollout_turns = []
+                for t in ex["eval_prefix"]:
+                    model_turn = t["role"] == "assistant"
+                    turn = {
                         "role": t["role"],
                         "content": t["content"],
-                        "masked": mask_prompt if t["role"] != "assistant" else False,
-                        **({"tool_call": t["content"]} if t["role"] == "assistant" and t["content"].startswith("CALL ") else {}),
+                        "masked": mask_prompt and not model_turn,
                     }
-                    for t in ex["eval_prefix"]
-                ]
+                    if model_turn and t["content"].startswith("CALL "):
+                        turn["tool_call"] = t["content"]
+                    rollout_turns.append(turn)
                 rollout_turns.append(
-                    {
-                        "role": "assistant",
-                        "content": sample["pred"] or "(empty)",
-                        "masked": False,
-                    }
+                    {"role": "assistant", "content": pred or "(empty)", "masked": False}
                 )
                 mon.log_sample(
                     step=step,
                     prompt=ex["turns"][1]["content"],
-                    completion=sample["pred"] or "(empty)",
-                    reward=1.0 if sample["ok"] else 0.0,
+                    completion=pred or "(empty)",
+                    reward=1.0 if pred == ex["expected"] else 0.0,
                     turns=rollout_turns,
                     meta={
                         "expected": ex["expected"],

@@ -32,39 +32,26 @@ interface DocsViewerProps {
 const MERMAID_CACHE = new Map<string, string>();
 let lastMermaidDark: boolean | null = null;
 
-function ensureMermaidTheme(dark: boolean) {
-  if (lastMermaidDark === dark) return;
-  lastMermaidDark = dark;
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    theme: "base",
-    themeVariables: dark
-      ? {
-          background: "#181818",
-          primaryColor: "#202020",
-          primaryTextColor: "#ededed",
-          primaryBorderColor: "#3a3a3a",
-          lineColor: "#707070",
-          secondaryColor: "#242424",
-          tertiaryColor: "#181818",
-          fontFamily: '"Geist Variable", -apple-system, sans-serif',
-          fontSize: "13px",
-        }
-      : {
-          background: "#ffffff",
-          primaryColor: "#fafafa",
-          primaryTextColor: "#171717",
-          primaryBorderColor: "#d4d4d4",
-          lineColor: "#a3a3a3",
-          secondaryColor: "#f2f2f2",
-          tertiaryColor: "#ffffff",
-          fontFamily: '"Geist Variable", -apple-system, sans-serif',
-          fontSize: "13px",
-        },
-    flowchart: { curve: "basis", padding: 14, htmlLabels: true },
-  });
-}
+const MERMAID_THEMES = {
+  dark: {
+    background: "#181818",
+    primaryColor: "#202020",
+    primaryTextColor: "#ededed",
+    primaryBorderColor: "#3a3a3a",
+    lineColor: "#707070",
+    secondaryColor: "#242424",
+    tertiaryColor: "#181818",
+  },
+  light: {
+    background: "#ffffff",
+    primaryColor: "#fafafa",
+    primaryTextColor: "#171717",
+    primaryBorderColor: "#d4d4d4",
+    lineColor: "#a3a3a3",
+    secondaryColor: "#f2f2f2",
+    tertiaryColor: "#ffffff",
+  },
+};
 
 const MermaidDiagram = memo(function MermaidDiagram({
   chart,
@@ -87,7 +74,20 @@ const MermaidDiagram = memo(function MermaidDiagram({
     }
 
     let cancelled = false;
-    ensureMermaidTheme(dark);
+    if (lastMermaidDark !== dark) {
+      lastMermaidDark = dark;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: "base",
+        themeVariables: {
+          ...MERMAID_THEMES[dark ? "dark" : "light"],
+          fontFamily: '"Geist Variable", -apple-system, sans-serif',
+          fontSize: "13px",
+        },
+        flowchart: { curve: "basis", padding: 14, htmlLabels: true },
+      });
+    }
 
     mermaid
       .render(`mmd-${uid}-${dark ? "d" : "l"}`, chart)
@@ -188,10 +188,6 @@ function stripMd(s: string): string {
   return s.replace(/[`*~]/g, "").replace(/\s+/g, " ").trim();
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function buildGlossaryIndex(markdown: string | undefined): GlossaryIndex | null {
   if (!markdown) return null;
   const byAlias = new Map<string, GlossaryEntry>();
@@ -243,7 +239,8 @@ function buildGlossaryIndex(markdown: string | undefined): GlossaryIndex | null 
 
   if (byAlias.size === 0) return null;
   const sorted = [...byAlias.keys()].sort((a, b) => b.length - a.length);
-  const regex = new RegExp(`(?<![A-Za-z0-9_])(${sorted.map(escapeRegExp).join("|")})(?![A-Za-z0-9_])`, "gi");
+  const terms = sorted.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const regex = new RegExp(`(?<![A-Za-z0-9_])(${terms})(?![A-Za-z0-9_])`, "gi");
   return { regex, byAlias };
 }
 
@@ -334,24 +331,6 @@ function nodeText(node: React.ReactNode): string {
       return "";
     })
     .join("");
-}
-
-function extractHeadings(markdown: string): { id: string; text: string }[] {
-  const out: { id: string; text: string }[] = [];
-  let inFence = false;
-  for (const line of markdown.split("\n")) {
-    if (line.trimStart().startsWith("```")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const match = line.match(/^##\s+(.+)$/);
-    if (!match) continue;
-    const text = match[1].trim().replace(/[`*~]/g, "");
-    const id = slugify(text);
-    if (id) out.push({ id, text });
-  }
-  return out;
 }
 
 export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerProps) {
@@ -446,7 +425,20 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
     [activeDoc?.id, glossaryDoc?.content],
   );
 
-  const headings = useMemo(() => extractHeadings(renderedContent), [renderedContent]);
+  // The "## " headings outside code fences, for the table of contents.
+  const headings = useMemo(() => {
+    const out: { id: string; text: string }[] = [];
+    let inFence = false;
+    for (const line of renderedContent.split("\n")) {
+      if (line.trimStart().startsWith("```")) inFence = !inFence;
+      const match = inFence ? null : line.match(/^##\s+(.+)$/);
+      if (!match) continue;
+      const text = match[1].trim().replace(/[`*~]/g, "");
+      const id = slugify(text);
+      if (id) out.push({ id, text });
+    }
+    return out;
+  }, [renderedContent]);
   const [activeHeading, setActiveHeading] = useState<string>("");
 
   useEffect(() => {

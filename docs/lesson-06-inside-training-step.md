@@ -61,7 +61,8 @@ for _ in range(args.grad_accum):
     scaled.backward()
     loss_accum += loss.item() / args.grad_accum
 
-grad_norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), args.grad_clip).item()
+params = raw_model.parameters()
+grad_norm = torch.nn.utils.clip_grad_norm_(params, args.grad_clip).item()
 for opt in optimizers:
     opt.step()
 ```
