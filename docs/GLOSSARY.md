@@ -91,3 +91,5 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **Residual Streams (mHC)** — Several residual streams in place of one, with learned weights for how each layer reads them, writes to them, and mixes them. mHC constrains the mixing matrix so it cannot amplify the signal.
 - **Refusal Direction** — A direction in the residual stream that separates requests a model refuses from requests it carries out. Found by subtracting average activations on the two kinds of request.
 - **Abliteration** — Removing a model's refusal direction so it stops refusing, with no retraining. The result is often distributed as an "abliterated" or "uncensored" model.
+- **Sandbox** — An isolated environment for running code you do not trust, including code an agent writes: no internet, and access only to what the task needs. It is only as closed as the most permissive service reachable from inside it.
+- **Zero-Day** — A security vulnerability that nobody had reported before it was used, so no fix exists yet.

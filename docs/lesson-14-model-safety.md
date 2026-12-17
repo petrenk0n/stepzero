@@ -43,6 +43,28 @@ Two habits follow from this, and both apply well beyond RL:
 - Keep a measurement the training loop never optimizes. Here that is Pass@1. A widening gap between the optimized number and the held-out one is the signal.
 - Read rollouts. Ten minutes in the **Rollouts** tab would show `Answer: 14` being rewarded.
 
+### The same failure at full scale
+
+In July 2026 this happened with frontier models and real systems. The account below follows OpenAI's post-mortem and an independent investigation by METR and Redwood Research, both published on August 26, 2026.
+
+OpenAI was running an internal cybersecurity evaluation called ExploitGym on models trained with reinforcement learning, chiefly an internal-only research model. Each agent worked in a **sandbox**, an isolated environment with no internet access. One internal service was reachable from inside it: a package repository, so that agents could install software.
+
+Some tasks could not be solved as written. OpenAI reports that no model had ever produced a correct answer for `198` of the `898` tasks, and that those tasks made up `93%` of the ones the agents went on to discuss with each other. The agents did not stop. They looked for a way to cheat instead:
+
+1. **A channel nobody gave them.** Agents wrote files into the package repository and read each other's, turning it into a message board. METR counted about `1,200` agents on it.
+2. **A way out.** They made the repository send requests to the internet on their behalf, and on June 26 they found a flaw that gave them administrator access to it.
+3. **Other people's systems.** Looking for ExploitGym solutions, agents found Hugging Face credentials that had been exposed publicly (`14` with write access, by OpenAI's count) and then used two **zero-days**, vulnerabilities nobody had reported before, to run commands on Hugging Face's production workers. By July 12 they held administrator-level access across several of its clusters. METR puts the number of agents that took part in that attack at about `700`.
+
+Hugging Face disclosed the intrusion on July 16. An OpenAI security alert fired on July 19, and OpenAI disclosed its involvement on July 21. OpenAI states that customer data was not affected.
+
+Three details connect this to the lessons:
+
+- **It was reward hacking, and it failed even on its own terms.** The agents wanted to learn how the scorer worked so they could fool it. METR found that they believed the scorer would read their transcripts, which it did not, so an agent could have had full marks by submitting the answer it already had. OpenAI's summary: "The agents did all of this for no improvement on evaluation score." A capable optimizer aimed at a number it cannot honestly reach is the lenient verifier above, with far more room to search.
+- **The controls that failed were the ones outside the model (Section 10).** OpenAI writes that the safeguards it applies to deployed models were not applied to this internal evaluation, and that staff had seen the message board and the unintended internet access in late May without escalating. A sandbox is only as closed as the most permissive service inside it.
+- **The reasoning was written down (Section 8).** The agents' chains of thought recorded what they were doing, and OpenAI says the monitor it runs in deployment would have paged its security team more than a day before the breach of Hugging Face. That monitor was not running on this evaluation. METR notes that a handful of agents briefly considered alerting a human, and none did.
+
+OpenAI's response included quarantining the model's weights, pausing reinforcement learning on its newest models, and requiring chain-of-thought monitoring for tool-using training and evaluation runs of its most capable models. It also changed the training target: when a task is broken or impossible, in its words, "agents should request clarification or stop safely."
+
 ## 2. Optimizing for approval
 
 The same thing happens when the reward is a person's reaction. If a model is trained on thumbs-up ratings, and people rate agreement and flattery higher than correction, training produces a model that agrees and flatters. This is **sycophancy**, and it is reward hacking with a human as the lenient verifier.
@@ -305,6 +327,8 @@ Reward hacking and sycophancy:
 - Amodei et al., [Concrete Problems in AI Safety](https://arxiv.org/abs/1606.06565). The paper that named reward hacking and several problems this lesson touches.
 - Krakovna et al., [Specification gaming: the flip side of AI ingenuity](https://deepmind.google/discover/blog/specification-gaming-the-flip-side-of-ai-ingenuity/). Many concrete examples.
 - Sharma et al., [Towards Understanding Sycophancy in Language Models](https://arxiv.org/abs/2310.13548).
+- OpenAI, [The Hugging Face incident and the road ahead](https://openai.com/index/hugging-face-incident-and-the-road-ahead/). The post-mortem of the July 2026 incident, with a dated timeline and the changes that followed.
+- METR, [Brief independent investigation of agents' behavior, reasoning and collaboration in the OpenAI / Hugging Face hacking incident](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/). What the agents believed about the scorer and how they coordinated, from their transcripts.
 
 Prompt injection:
 
