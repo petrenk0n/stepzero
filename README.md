@@ -216,7 +216,8 @@ Topics past that point live on a reference page, **Beyond StepZero**
 covers speculative decoding and multi-token prediction (including GLAD-MTP), comparing
 models across tokenizers in bits per byte, MoE balancing without an auxiliary loss, low-bit weights (NVFP4, MXFP8),
 multi-GPU training with DDP and FSDP, norm-constrained optimizers (MuonH), serving many requests at once,
-and the mismatch between the engine that samples and the engine that trains. Each topic has a short
+the mismatch between the engine that samples and the engine that trains, and training agents in real
+environments with a hosted model. Each topic has a short
 reading list and most have an interactive visual, with nothing to train.
 
 ## Running on a remote GPU

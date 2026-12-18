@@ -27,7 +27,7 @@ def verify_strict(ex: dict, final: str) -> float:
     return 1.0 if final == ex["expected"] else 0.0
 ```
 
-In real RLVR the verifier is a unit-test suite, a math checker, or a compiler. The property that matters is that it is cheap, automatic, and hard to fool. Lesson 14 shows what happens when it is easy to fool.
+In real RLVR the verifier is a unit-test suite, a math checker, or a compiler. The property that matters is that it is cheap, automatic, and hard to fool. Lesson 14 shows what happens when it is easy to fool. **Beyond StepZero**, section 9, covers what the environment and the verifier become when the agent works in a real terminal.
 
 ## 2. One episode: a multi-turn tool rollout
 

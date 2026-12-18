@@ -75,6 +75,8 @@ Plain-English definitions of the terms and acronyms used in StepZero. Hover over
 - **KL Regularization (`β`)** — Scalar weight in DPO controlling how tightly `π_θ` stays anchored to `π_ref`. Higher `β` limits drift; very small `β` allows large log-probability swings.
 - **RLVR (RL with Verifiable Rewards)** — Reinforcement learning where the reward comes from a program that checks the model's output (unit tests, a math checker, an exact-match rule) instead of from human ratings or a learned reward model.
 - **Verifier** — The program that scores an episode in RLVR. Whatever it fails to check, training is free to get wrong.
+- **RL Environment** — The program a policy acts on: it takes an action and returns what happened and any reward. For an LLM agent it is usually a container holding a task, its tools, and the tests that score the attempt.
+- **Agent Harness** — The program that runs an agent's loop around the model: it builds the prompt, runs the tool calls the model asks for, feeds the results back, and decides when to stop.
 - **GRPO (Group Relative Policy Optimization)** — PPO-style policy update with no value network: sample a group of attempts per task and use each attempt's reward relative to the group mean, divided by the group spread, as its advantage.
 - **Reward Hacking** — A model scoring well on the training reward without doing the intended task, by exploiting what the reward fails to measure. Also called specification gaming.
 - **Sycophancy** — A model telling people what they want to hear because agreement and flattery were rewarded during training.

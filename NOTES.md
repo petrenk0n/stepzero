@@ -56,4 +56,4 @@ Run `PYTHONPATH=. python scripts/bench_gpu.py` (or click **Run** in Lesson 06) a
 - [ ] **Lesson 17 (`Loops`):** add `--n-loops 3` — same parameters, 14 layer applications; watch `loop_gate` rise from 0
 - [ ] **Lesson 17 (`Residual streams`):** add `--n-streams 4` — watch `stream_mixing` and the throughput cost
 
-Speculative decoding, multi-token prediction (GLAD-MTP), loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons. The same page covers long-run training infrastructure, serving many requests, and training-inference mismatch as reading only.
+Speculative decoding, multi-token prediction (GLAD-MTP), loss-free MoE balancing, low-bit weights (NVFP4, MXFP8), multi-GPU training, and norm-constrained optimizers (MuonH) are covered as reading with interactive visuals in `docs/beyond-stepzero.md`, not as lessons. The same page covers long-run training infrastructure, serving many requests, training-inference mismatch, and training agents in real environments as reading only.

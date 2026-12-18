@@ -1,6 +1,6 @@
 # Beyond StepZero: where to go next
 
-The lessons stop at one GPU and a model you can train in minutes. This page covers eight topics that sit just past that line. Several come from two recent write-ups that are worth reading in full: Reflection AI's [Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2) and Thinking Machines' [Inkling 2 Mini write-up](https://thinkingmachines.ai/news/inkling-2-mini/). Each has a short explanation and the sources to read, and the first six have a visual you can play with in the browser. Nothing here trains a model.
+The lessons stop at one GPU and a model you can train in minutes. This page covers nine topics that sit just past that line. Several come from two recent write-ups that are worth reading in full: Reflection AI's [Beam 2 pretraining write-up](https://reflection.ai/blog/pretraining-beam2) and Thinking Machines' [Inkling 2 Mini write-up](https://thinkingmachines.ai/news/inkling-2-mini/). Each has a short explanation and the sources to read, and the first six have a visual you can play with in the browser. Nothing here trains a model.
 
 ## 1. Speculative decoding and multi-token prediction
 
@@ -156,6 +156,42 @@ Lesson 13, section 6, measures this on a StepZero model. With both sides in FP32
 - RadixArk, [Introducing Miles](https://www.lmsys.org/blog/2025-11-19-miles). The "True On-Policy" section describes the zero-KL setup.
 - Zhang et al., [Beyond Precision: Training-Inference Mismatch is an Optimization Problem and Simple LR Scheduling Fixes It](https://arxiv.org/abs/2602.01826). The case that scheduling, not numerics, is the fix.
 - Li et al., [On the Origin and Evolution of Training-Inference Mismatch in LLM Reinforcement Learning](https://arxiv.org/abs/2610.40945). Separates each token's error into numerical discrepancy and policy lag.
+
+## 9. Training agents in real environments
+
+Lesson 13's environment is one function. `run_tool` compares the model's tool call with the expected string and returns the task's data or an error. The model acts twice, writes at most 48 tokens, and a verifier compares its final answer with the expected one. The same loop is now used to train agents that work in a real terminal, and every part of it gets heavier.
+
+- **The environment is a machine.** An **RL environment** for an agent is a container with a file system, a shell, and a task. Terminal-Bench 2.0 has 89 of them, each with its own environment, a human-written solution, and tests. The tests are the verifier. The agent runs commands it wrote itself, so the container also has to be the sandbox from Lesson 14.
+- **Environments share a contract.** Lesson 10's `VectorCartPole` has two methods that matter, `reset_all()` and `step()`. OpenEnv keeps that shape for agent environments: `reset()` starts an attempt, `step()` takes one action and returns what happened, and `state()` reports where things stand. Each environment ships as a container image, so one environment can be used by different trainers. The project says its APIs may still change.
+- **The loop around the model is a program of its own.** In Lesson 13, `collect_rollouts` feeds the tool output back to the model. For a real agent that job belongs to an **agent harness**: it builds the prompt, runs the tool calls the model asks for, feeds the results back, and decides when to stop. Claude Code, Codex, and OpenCode are harnesses. The current approach is to leave the harness unmodified, run it inside the sandbox, and put a proxy between it and the model. The proxy records every sampled token and its log-probability, and the trainer rebuilds the rollout from those records. The GRPO loss needs both, and section 8 is about what goes wrong when they are not the numbers the sampler actually used. A harness also rewrites its own history when a conversation gets long, so the proxy has to keep the exact tokens the model produced and not the text the harness sends later. The harness changes the score, too: one 2.6B model trained this way ended at 48.8% in Claude Code and 64.8% in Mini-SWE-Agent on the same 250 tasks.
+- **The loop and the model can be in different places.** Thinking Machines' Tinker holds an open-weight model on its GPUs and exposes a few calls: sample tokens, run a forward and backward pass, take an optimizer step on a LoRA adapter (Lesson 12), and save the result. Your code decides when to make each call, so the training loop can run on your own machine while the sampling, the updates, and the sandboxes run elsewhere.
+
+```mermaid
+flowchart LR
+    L["Training loop<br/>(your machine)"] -->|"start a group of attempts"| S["Sandboxes<br/>(harness + task + tests)"]
+    S -->|"each model request"| P["Capture proxy<br/>(your machine)"]
+    P -->|"sample"| M["Hosted model<br/>(sampling, LoRA updates)"]
+    S -->|"verifier reward"| L
+    L -->|"tokens, log-probs, rewards"| M
+```
+
+The loop joins each reward to the tokens of its rollout by rollout ID and asks for one update. The next group of attempts samples from the updated adapter.
+
+Agent Lightning, a framework of about 3,500 lines built around such a proxy, reports raising Qwen3.5-9B from 41.8% to 56.4% on SWE-bench Verified with 6,000 training examples. On the hosted side, Thinking Machines lists a customer's result on Terminal-Bench 2.0: gpt-oss-20b at 3.1% before training, 13.5% after supervised fine-tuning, and 17.0% after RL on top of that.
+
+Three things change at this size that none of the lessons show.
+
+- **Rollouts are slow, and they fail for reasons that are not the policy's fault.** One attempt can run for hundreds of tool calls: [T1](https://arxiv.org/abs/2609.11042) reports rollouts of more than 300. A sandbox can crash or time out, and a long conversation can outgrow the context window before the task is done. A rollout that dies this way says nothing about the policy, and LEGO-RL's authors name crashes next to reward hacking as the things that corrupt the reward. The trainer has to decide what to do with a group when some of its attempts are missing, because the group mean that Lesson 13 uses as a baseline is then taken over whichever attempts survived.
+- **Compute.** Tmax is a published training setup, with its environments, reward, and settings all released, that reached 33% on Terminal-Bench 2.0 with a 9B model. It trains on thousands of generated environments, and the TMin authors put a Tmax run at up to 64 H100 GPUs. TMin reports matching the 4B Tmax model on four 48 GB workstation GPUs by training on a small pool of tasks and replacing them as the model improves.
+- **The verifier is still the objective.** TMin finds that RL on the verifier's reward alone significantly increases reward hacking, and that adding a judge or task-specific rubrics to the reward brings it back near the untrained model's level. Improving the verifiers alone prevented only some forms of it. This is Lesson 14's lenient verifier with far more room to search, and it is why Lesson 13 reports Pass@1 next to the reward.
+
+- Meta-PyTorch, Hugging Face, and others, [OpenEnv](https://github.com/openenv/OpenEnv). The `reset()` / `step()` / `state()` contract for agent environments, with ready-made environments to read.
+- Merrill et al., [Terminal-Bench: Benchmarking Agents on Hard, Realistic Tasks in Command Line Interfaces](https://arxiv.org/abs/2601.11868). What a real task consists of: an environment, a reference solution, and the tests that grade it.
+- He et al., [Agent Lightning v1.0: Towards Harnessed Agentic RL](https://arxiv.org/abs/2608.17528). Names the approach of training through the harness an agent ships with, and lists what goes wrong when the trainer sees only requests and responses.
+- Xu et al., [Polar: Agentic RL on Any Harness at Scale](https://arxiv.org/abs/2605.24220), and Du et al., [LEGO-RL: Harness-Native Reinforcement Learning for Coding Agents](https://arxiv.org/abs/2608.17393). The capture proxy at scale. LEGO-RL covers keeping exact tokens when a harness rewrites its history, and defenses against reward hacking inside the sandbox.
+- Hugging Face, [The ultimate guide to multi-harness RL](https://huggingface.co/spaces/AdithyaSK/multi-harness-rl). One 2.6B model trained with GRPO across four harnesses, with the tasks and checkpoints released. The [model card](https://huggingface.co/FineEnvs/LFM2.5-2.6B-multiharness-RL) has the per-harness scores.
+- Ivison et al., [Tmax: A simple recipe for terminal agents](https://arxiv.org/abs/2606.23321), and Khan et al., [TMin: Efficiently Post-Training Terminal Agents Enables Studying Reward Hacking with Academic Compute](https://arxiv.org/abs/2612.04874). Generated environments and outcome-only RL on open-weight models, then the same result on workstation GPUs, used to measure what reduces reward hacking.
+- Thinking Machines, [Tinker](https://thinkingmachines.ai/tinker/). The hosted training API described above. The page lists customers' results, including the Terminal-Bench one.
 
 ## Courses and codebases
 
