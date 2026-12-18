@@ -9,6 +9,7 @@ import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { initialSelection } from "../src/lib/format";
+import { macUsedBytes } from "../src/lib/hostMemory";
 import type { RunSummary } from "../src/lib/types";
 
 const DASHBOARD_DIR = path.resolve(import.meta.dir, "..");
@@ -387,6 +388,61 @@ describe("run selection properties", () => {
       expect(initialSelection(runs, saved)).toEqual(["b", "c"]);
       expect(initialSelection(runs.slice(0, 2), saved)).toEqual(["a", "b"]);
       expect(initialSelection([], saved)).toEqual([]);
+    }
+  });
+});
+
+describe("host memory properties", () => {
+  const vmStat = (pageSize: number, pages: Record<string, number>) =>
+    [
+      `Mach Virtual Memory Statistics: (page size of ${pageSize} bytes)`,
+      ...Object.entries(pages).map(([label, n]) => `${label}:${" ".repeat(20)}${n}.`),
+      '"Translation faults":                      734054427.',
+    ].join("\n");
+
+  test("macOS used memory is app + wired + compressed, and file cache never counts", () => {
+    let seed = 12345;
+    const rand = (max: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % max;
+    };
+    for (let i = 0; i < 200; i++) {
+      const pageSize = [4096, 16384][rand(2)];
+      const anonymous = rand(5_000_000);
+      const pages = {
+        "Pages free": rand(1_000_000),
+        "Pages inactive": rand(5_000_000),
+        "Pages wired down": rand(1_000_000),
+        "Pages purgeable": rand(anonymous + 1),
+        "File-backed pages": rand(5_000_000),
+        "Anonymous pages": anonymous,
+        "Pages stored in compressor": rand(1_000_000),
+        "Pages occupied by compressor": rand(200_000),
+      };
+      const expected =
+        anonymous -
+        pages["Pages purgeable"] +
+        pages["Pages wired down"] +
+        pages["Pages occupied by compressor"];
+      const totalBytes = (expected + pages["File-backed pages"] + pages["Pages free"]) * pageSize;
+      expect(macUsedBytes(vmStat(pageSize, pages), totalBytes)).toBe(expected * pageSize);
+      // Growing the file cache or shrinking free memory must not change "used".
+      const cached = {
+        ...pages,
+        "File-backed pages": 9_999_999,
+        "Pages inactive": 9_999_999,
+        "Pages free": 0,
+      };
+      expect(macUsedBytes(vmStat(pageSize, cached), totalBytes)).toBe(expected * pageSize);
+      // A total smaller than the page counts imply must clamp, never exceed it.
+      expect(macUsedBytes(vmStat(pageSize, pages), 1024)).toBeLessThanOrEqual(1024);
+    }
+  });
+
+  test("unparseable vm_stat output returns null so the caller keeps its fallback", () => {
+    const partial = vmStat(16384, { "Anonymous pages": 1, "Pages wired down": 2 });
+    for (const text of ["", "garbage", "Anonymous pages: 10.", partial]) {
+      expect(macUsedBytes(text, 1e9)).toBeNull();
     }
   });
 });

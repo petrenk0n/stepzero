@@ -14,6 +14,7 @@ import type {
   SampleEntry,
   SourceFileEntry,
 } from "./src/lib/types";
+import { macUsedBytes } from "./src/lib/hostMemory";
 
 const PORT = Number(process.env.PORT ?? 8080);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -152,6 +153,25 @@ function runsFingerprint(): string {
     .join("|");
 }
 
+async function runText(argv: string[]): Promise<string | null> {
+  try {
+    const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "ignore" });
+    const text = (await new Response(proc.stdout).text()).trim();
+    return (await proc.exited) === 0 && text ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+// The chip never changes while the server runs, so ask once.
+let macChipName: Promise<string> | null = null;
+function getMacChipName(): Promise<string> {
+  macChipName ??= runText(["sysctl", "-n", "machdep.cpu.brand_string"]).then(
+    (name) => name ?? "Apple Silicon",
+  );
+  return macChipName;
+}
+
 async function queryGpu(): Promise<GpuStatus> {
   // Linux counts page cache as used in os.freemem(), so read MemAvailable there instead.
   let totalKb = os.totalmem() / 1024;
@@ -160,13 +180,18 @@ async function queryGpu(): Promise<GpuStatus> {
     const text = readFileSync("/proc/meminfo", "utf-8");
     totalKb = Number(text.match(/^MemTotal:\s+(\d+)/m)![1]);
     availKb = Number(text.match(/^MemAvailable:\s+(\d+)/m)![1]);
+  } else if (os.platform() === "darwin") {
+    // os.freemem() counts file cache as used on macOS too, so use Activity Monitor's definition.
+    const vmStat = await runText(["vm_stat"]);
+    const used = vmStat ? macUsedBytes(vmStat, os.totalmem()) : null;
+    if (used !== null) availKb = totalKb - used / 1024;
   }
   const ramTotalGb = Math.round((totalKb / 1024 ** 2) * 10) / 10;
   const base: GpuStatus = {
     host: os.hostname(),
     platform: `${os.platform()} ${os.arch()}`,
     available: false,
-    name: os.platform() === "darwin" ? "Apple Silicon (Local Preview)" : "No NVIDIA GPU detected",
+    name: os.platform() === "darwin" ? await getMacChipName() : "No NVIDIA GPU detected",
     utilPct: 0,
     memUsedGb: 0,
     memTotalGb: ramTotalGb,
